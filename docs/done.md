@@ -69,3 +69,34 @@
   - `cargo +stable-x86_64-pc-windows-gnu build` exit 0. Linked `whistle-dictation-app.exe`.
   - User ran the app and confirmed it works.
 - Temporary unit tests for the WAV validator were added, but the test harness crashes at load (see troubleshooting.md). I removed them rather than leave code that can't run. The validator's error messages and the extensible and odd-chunk paths are not covered by a runnable check yet.
+
+## Slice 3: live microphone dictation with 2 s ticks, VAD gating, LocalAgreement-2, and stage diagnostics
+
+- Pipeline (all Rust, `src-tauri/src/live.rs`):
+  - Capture: cpal 0.18.2 default input device. Accepts F32 and I16 sample formats and downmixes to mono.
+  - Resample: rubato 0.16.2 `FftFixedIn` to 16,000 Hz when the device rate differs. Skipped when it's already 16 kHz.
+  - VAD: 30 ms frames, RMS against a slow noise floor (threshold `max(3 x floor, 0.01)`). States `silence`, `speaking`, `hangover`. 250 ms pre-roll, 500 ms hangover.
+  - Ticks: every 2 s while speaking or in hangover. No ticks during silence. Skipped while a decode is still running. Missed intervals are counted in `queued_ticks`.
+  - Forced cut at 30 s of audio, then speech continues in a new utterance.
+  - Decode: one decoder thread runs `cactus.exe` (via the shared `run_whistle`) on a temp 16 kHz mono 16-bit WAV. It is the only thread that calls the runner.
+  - LocalAgreement-2 in `src-tauri/src/agreement.rs`: a word is confirmed when two consecutive hypotheses agree on it (longest common prefix, normalized for case and punctuation). Confirmed words never change. Final flush on hangover end, stop, or forced cut.
+- Events: `live-level` (about 11 Hz: rms and VAD state), `live-tick` (full per-tick payload), `live-state` (running on or off), `live-error`.
+- Commands: `live_start(language)` and `live_stop()`. Only one session at a time.
+- Diagnostics: each tick carries the Audio/VAD, Runner/model, and LocalAgreement-2 fields. The UI's "Pipeline stage inspector" shows the latest tick by stage, and a log of the last 20 ticks. Its toggle switches the transcript and log between the LocalAgreement-2 output and raw runner output.
+- UI (`src/App.tsx`): the simulated dictation is removed, including the sample text, the speed slider, and the simulated delay and stability values. Start live dictation replaces it. Alt+Space toggles live. The input level and VAD indicators are real. The file and fixture buttons are disabled while live dictation runs.
+- Decisions:
+  - rubato pinned to 0.16.2, not 5.x. 5.x requires `audioadapter` buffer crates. The 0.16 `Vec<Vec<f32>>` API is simpler, and nothing in this app needs the newer features.
+  - Utterance ids are Unix milliseconds, so ids from earlier sessions can't collide with new ones in the UI.
+  - The mic selector is gone. Only the default input device is used. Device selection is a later slice.
+- Verification:
+  - LocalAgreement-2 unit tests: 3 of 3 pass. Run standalone with `rustc --test` on `agreement.rs`, which avoids the Tauri test harness problem (see troubleshooting.md).
+  - `cargo +stable-x86_64-pc-windows-gnu build`: exit 0. The only warning is the existing manifest warning.
+  - `npm run build`: exit 0.
+- Not verified: a live microphone session. The pipeline needs a real mic run to check VAD thresholds, tick timing, and `process_ms` against the 2 s interval.
+
+## Slice 3 fix: underrun or overrun no longer ends live dictation
+
+- cpal `ErrorKind::Xrun` is a warning, not a fatal error. It emits `live-warning`, the UI shows it as a notice, and the `xruns` count appears in the stage inspector's Audio/VAD section. Other stream errors still stop the session.
+- Live decodes use `cactus.exe --threads 2` (`LIVE_THREADS`), leaving cores free for capture. File and fixture runs keep the default. `run_whistle` takes an optional thread count.
+- Verification: `cargo +stable-x86_64-pc-windows-gnu build` exits 0 (binary is newer than the edited sources). `npm run build` passes (tsc and Vite ran to completion).
+- Not verified: whether the xruns stop. The thread-count change is a hypothesis. Check `xruns` during a live session.

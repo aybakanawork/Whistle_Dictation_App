@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import type {
-  KeyboardEvent as ReactKeyboardEvent,
-  PointerEvent as ReactPointerEvent,
-} from "react";
+import { useEffect, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 
@@ -11,9 +9,11 @@ type Theme = "light" | "dark";
 type ViewMode = "full" | "floating" | "hidden";
 type Model = "tiny" | "base" | "whistle";
 type Destination = "window" | "clipboard" | "active_app";
-type Status = "Ready" | "Transcribing" | "VAD Silence" | "Error";
+type VadState = "silence" | "speaking" | "hangover";
+type Status = "Ready" | "Listening" | "Speaking" | "VAD Silence" | "Transcribing" | "Error";
+type TextView = "stabilized" | "raw";
 
-// Shape returned by the transcribe_fixture and transcribe_audio_file Rust commands.
+// Returned by transcribe_fixture and transcribe_audio_file.
 type TranscriptResult = {
   text: string;
   language: string;
@@ -23,20 +23,44 @@ type TranscriptResult = {
   stderr: string;
 };
 
-type Word = {
-  id: number;
-  text: string;
-  status: "draft" | "confirmed";
-  revised: boolean;
+// Returned by live_start.
+type LiveInfo = {
+  device: string;
+  input_rate: number;
+  channels: number;
+  sample_format: string;
+  sample_rate: number;
 };
 
-// Simulated dictation state. Kept in one object so every update is a pure function.
-type Sim = {
-  words: Word[];
-  cursor: number; // index into SAMPLE_TOKENS of the next simulated word
-  nextId: number;
+// Payload of the live-tick event: one 2 s decode, split across the three stages.
+type TickEvent = {
   tick: number;
-  silent: boolean; // simulated VAD state
+  utterance: number;
+  sample_rate: number;
+  rms_level: number;
+  vad_state: VadState;
+  window_sec: number;
+  xruns: number;
+  process_ms: number;
+  queued_ticks: number;
+  ttft_ms: number;
+  decode_tps: number;
+  raw_text: string;
+  lcp_len: number;
+  committed_count: number;
+  committed_new: number;
+  tentative_count: number;
+  final_flush: boolean;
+  confirmed_text: string;
+  tentative_text: string;
+};
+
+// One utterance (live) or one file/fixture run.
+type Segment = {
+  id: number;
+  confirmed: string;
+  tentative: string;
+  raw: string;
 };
 
 const LANGUAGES = [
@@ -67,51 +91,19 @@ const THEME_OPTIONS: { value: Theme; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
+const TEXT_VIEW_OPTIONS: { value: TextView; label: string }[] = [
+  { value: "stabilized", label: "LocalAgreement-2" },
+  { value: "raw", label: "Raw runner output" },
+];
+
 const DESTINATIONS: { value: Destination; label: string }[] = [
   { value: "window", label: "This window" },
   { value: "clipboard", label: "System clipboard" },
   { value: "active_app", label: "Active application" },
 ];
 
-const MICS = ["Default microphone (simulated)", "Headset microphone (simulated)"];
-
-const SAMPLE_TOKENS =
-  "Let's draft a quick update for the design sync tomorrow morning. We finalized the type scale and the color tokens for both themes. Please review the prototype before the ten o'clock session."
-    .split(" ");
-
-// Turns fixture output into confirmed words with unique ids.
-function tokenize(text: string, startId: number): Word[] {
-  return text
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((t, i): Word => ({ id: startId + i + 1, text: t, status: "confirmed", revised: false }));
-}
-
-// One simulated tick: add a draft word unless the simulated VAD is silent,
-// and confirm the oldest draft once more than two are pending.
-function stepSim(prev: Sim): Sim {
-  const tick = prev.tick + 1;
-  const silent = tick % 12 >= 10;
-  let words = prev.words;
-  let nextId = prev.nextId;
-  let cursor = prev.cursor;
-
-  const drafts = words.filter((w) => w.status === "draft");
-  if (drafts.length > 2) {
-    const oldest = drafts[0];
-    words = words.map((w): Word =>
-      w.id === oldest.id ? { ...w, status: "confirmed", revised: w.id % 5 === 0 } : w,
-    );
-  }
-
-  if (!silent && cursor < SAMPLE_TOKENS.length) {
-    nextId += 1;
-    words = [...words, { id: nextId, text: SAMPLE_TOKENS[cursor], status: "draft", revised: false }];
-    cursor += 1;
-  }
-
-  return { words, cursor, nextId, tick, silent };
-}
+const MAX_SEGMENTS = 20;
+const MAX_TICKS = 50;
 
 function StatusChip({ status }: { status: Status }) {
   return (
@@ -150,86 +142,97 @@ function Segmented<T extends string>({
   );
 }
 
+function errorText(err: unknown): string {
+  return typeof err === "string" ? err : String(err);
+}
+
 function App() {
   const [theme, setTheme] = useState<Theme>("dark");
   const [mode, setMode] = useState<ViewMode>("full");
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [model, setModel] = useState<Model>("whistle");
   const [language, setLanguage] = useState("auto");
-  const [audioPath, setAudioPath] = useState("");
-  const [speed, setSpeed] = useState(65);
   const [showDrafts, setShowDrafts] = useState(true);
   const [destination, setDestination] = useState<Destination>("window");
-  const [mic, setMic] = useState(MICS[0]);
+  const [textView, setTextView] = useState<TextView>("stabilized");
 
-  const [listening, setListening] = useState(false);
+  // Live dictation state, driven by backend events.
+  const [live, setLive] = useState(false);
+  const [liveInfo, setLiveInfo] = useState<LiveInfo | null>(null);
   const [level, setLevel] = useState(0);
-  const [sim, setSim] = useState<Sim>({ words: [], cursor: 0, nextId: 0, tick: 0, silent: false });
+  const [vad, setVad] = useState<VadState>("silence");
+  const [ticks, setTicks] = useState<TickEvent[]>([]);
+  const [segments, setSegments] = useState<Segment[]>([]);
 
-  const [running, setRunning] = useState<"fixture" | "file" | null>(null);
-  const busy = running !== null;
+  // File and fixture runs.
+  const [busy, setBusy] = useState<"fixture" | "file" | null>(null);
   const [result, setResult] = useState<TranscriptResult | null>(null);
-  const [error, setError] = useState("");
+  const [audioPath, setAudioPath] = useState("");
 
+  const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");
   const [pill, setPill] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(
+  const [dragOrigin, setDragOrigin] = useState<{ sx: number; sy: number; ox: number; oy: number } | null>(
     null,
   );
 
-  const tickMs = 260 + Math.round(speed * 1.4);
-  const delayMs = Math.round(120 + (speed - 50) * 0.8);
-  const stability = (95.5 + speed * 0.042).toFixed(1);
-  const speedLabel = speed < 35 ? "Faster" : speed > 70 ? "More accurate" : "Balanced";
-
+  const latest = ticks.length > 0 ? ticks[ticks.length - 1] : null;
   const status: Status = error
     ? "Error"
     : busy
       ? "Transcribing"
-      : listening && sim.silent
-        ? "VAD Silence"
+      : live
+        ? vad === "silence"
+          ? "VAD Silence"
+          : vad === "speaking"
+            ? "Speaking"
+            : "Listening"
         : "Ready";
-  const vadState: "off" | "speech" | "silence" = !listening
-    ? "off"
-    : sim.silent
-      ? "silence"
-      : "speech";
-  const vadLabel = { off: "VAD: Off", speech: "VAD: Speech", silence: "VAD: Silence" }[vadState];
+  const langLabel = language === "auto" ? "auto" : language;
+  const audioName = audioPath ? (audioPath.split(/[\\/]/).pop() ?? audioPath) : "";
 
-  const visibleWords = showDrafts ? sim.words : sim.words.filter((w) => w.status === "confirmed");
-  const langLabel = result?.language || language;
-
-  // Simulated dictation clock.
+  // Backend events. Listeners stay registered for the life of the window.
   useEffect(() => {
-    if (!listening) return;
-    const id = window.setInterval(() => setSim(stepSim), tickMs);
-    return () => window.clearInterval(id);
-  }, [listening, tickMs]);
+    const unlisten = Promise.all([
+      listen<TickEvent>("live-tick", (e) => {
+        const t = e.payload;
+        setTicks((prev) => [...prev.slice(-(MAX_TICKS - 1)), t]);
+        setSegments((prev) => {
+          const seg: Segment = {
+            id: t.utterance,
+            confirmed: t.confirmed_text,
+            tentative: t.tentative_text,
+            raw: t.raw_text,
+          };
+          const idx = prev.findIndex((s) => s.id === t.utterance);
+          if (idx === -1) return [...prev, seg].slice(-MAX_SEGMENTS);
+          const next = [...prev];
+          next[idx] = seg;
+          return next;
+        });
+      }),
+      listen<{ rms_level: number; vad_state: VadState }>("live-level", (e) => {
+        setLevel(e.payload.rms_level);
+        setVad(e.payload.vad_state);
+      }),
+      listen<{ running: boolean }>("live-state", (e) => {
+        setLive(e.payload.running);
+        if (!e.payload.running) setVad("silence");
+      }),
+      listen<string>("live-error", (e) => setError(e.payload)),
+      listen<string>("live-warning", (e) => setWarning(e.payload)),
+    ]);
+    return () => {
+      unlisten.then((fns) => fns.forEach((f) => f()));
+    };
+  }, []);
 
-  // Stop once the sample is fully confirmed.
-  useEffect(() => {
-    const finished =
-      sim.cursor >= SAMPLE_TOKENS.length && !sim.words.some((w) => w.status === "draft");
-    if (listening && finished) setListening(false);
-  }, [listening, sim]);
-
-  // Simulated input level meter.
-  useEffect(() => {
-    if (!listening) {
-      setLevel(0);
-      return;
-    }
-    const id = window.setInterval(() => {
-      setLevel(sim.silent ? 3 + Math.random() * 5 : 30 + Math.random() * 60);
-    }, 150);
-    return () => window.clearInterval(id);
-  }, [listening, sim.silent]);
-
-  // Global shortcuts (only while the app window has focus).
+  // Alt+Space toggles live dictation. Alt+Shift+D switches Full and Floating.
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
       if (e.altKey && e.code === "Space") {
         e.preventDefault();
-        toggleDictation();
+        void toggleLive();
       } else if (e.altKey && e.shiftKey && e.code === "KeyD") {
         e.preventDefault();
         setMode((m) => (m === "full" ? "floating" : "full"));
@@ -239,69 +242,47 @@ function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  function toggleDictation() {
-    if (listening) {
-      setListening(false);
-      setSim((prev) => ({
-        ...prev,
-        silent: false,
-        words: prev.words.map((w): Word => (w.status === "draft" ? { ...w, status: "confirmed" } : w)),
-      }));
+  async function toggleLive() {
+    setError("");
+    if (live) {
+      try {
+        await invoke("live_stop");
+      } catch (err) {
+        setError(errorText(err));
+      }
       return;
     }
-    // Starting after a finished sample begins a fresh one.
-    setSim((prev) => (prev.cursor >= SAMPLE_TOKENS.length ? { ...prev, words: [], cursor: 0 } : prev));
-    setListening(true);
+    if (busy) return;
+    setWarning("");
+    try {
+      const info = await invoke<LiveInfo>("live_start", {
+        language: language === "auto" ? null : language,
+      });
+      setLiveInfo(info);
+    } catch (err) {
+      setError(errorText(err));
+    }
   }
 
-  function clearTranscript() {
-    setListening(false);
-    setSim((prev) => ({ ...prev, words: [], cursor: 0, tick: 0, silent: false }));
-  }
-
-  // Shared by every real transcription. On failure, the previous transcript and result stay on screen.
-  async function runTranscription(
-    source: "fixture" | "file",
-    request: () => Promise<TranscriptResult>,
-  ) {
-    setRunning(source);
+  // Shared by the fixture and file runs. On failure the previous text stays on screen.
+  async function runFile(source: "fixture" | "file", request: () => Promise<TranscriptResult>) {
+    setBusy(source);
     setError("");
-    setListening(false);
     try {
       const r = await request();
       setResult(r);
-      setSim((prev) => {
-        const words = tokenize(r.text, prev.nextId);
-        return {
-          words,
-          cursor: SAMPLE_TOKENS.length,
-          nextId: prev.nextId + words.length,
-          tick: 0,
-          silent: false,
-        };
-      });
+      setSegments([{ id: Date.now(), confirmed: r.text, tentative: "", raw: r.text }]);
     } catch (err) {
-      setError(String(err));
+      setError(errorText(err));
     } finally {
-      setRunning(null);
+      setBusy(null);
     }
   }
 
   function testFixture() {
-    return runTranscription("fixture", () => invoke<TranscriptResult>("transcribe_fixture"));
+    return runFile("fixture", () => invoke<TranscriptResult>("transcribe_fixture"));
   }
 
-  function transcribeFile(path: string) {
-    setAudioPath(path);
-    return runTranscription("file", () =>
-      invoke<TranscriptResult>("transcribe_audio_file", {
-        path,
-        language: language === "auto" ? null : language,
-      }),
-    );
-  }
-
-  // Opens the native picker (WAV by default, with an All files option). Cancelling does nothing.
   async function pickAudioFile() {
     let picked: string | null;
     try {
@@ -314,29 +295,38 @@ function App() {
         ],
       });
     } catch (err) {
-      setError(`Could not open the file picker: ${err}`);
+      setError(`Could not open the file picker: ${errorText(err)}`);
       return;
     }
-    if (typeof picked === "string") {
-      await transcribeFile(picked);
-    }
+    if (typeof picked !== "string") return;
+    setAudioPath(picked);
+    await runFile("file", () =>
+      invoke<TranscriptResult>("transcribe_audio_file", {
+        path: picked,
+        language: language === "auto" ? null : language,
+      }),
+    );
   }
 
-  const audioName = audioPath ? (audioPath.split(/[\\/]/).pop() ?? audioPath) : "";
+  function clearAll() {
+    setSegments([]);
+    setTicks([]);
+    setResult(null);
+    setError("");
+  }
 
   function startDrag(e: ReactPointerEvent<HTMLDivElement>) {
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = { startX: e.clientX, startY: e.clientY, originX: pill.x, originY: pill.y };
+    setDragOrigin({ sx: e.clientX, sy: e.clientY, ox: pill.x, oy: pill.y });
   }
 
   function moveDrag(e: ReactPointerEvent<HTMLDivElement>) {
-    const d = dragRef.current;
-    if (!d) return;
-    setPill({ x: d.originX + e.clientX - d.startX, y: d.originY + e.clientY - d.startY });
+    if (!dragOrigin) return;
+    setPill({ x: dragOrigin.ox + e.clientX - dragOrigin.sx, y: dragOrigin.oy + e.clientY - dragOrigin.sy });
   }
 
   function endDrag() {
-    dragRef.current = null;
+    setDragOrigin(null);
   }
 
   // Keyboard alternative to dragging the floating bar.
@@ -356,11 +346,11 @@ function App() {
 
   const placeholder = busy
     ? "Transcribing..."
-    : result && result.text === ""
-      ? "No speech recognized. The transcript is empty."
-      : listening
-        ? "Listening..."
-        : "Press Start dictation, or Test Whistle Fixture to run the real model.";
+    : live
+      ? "Listening. Speak, and text appears every 2 seconds."
+      : "Press Start live dictation, or run a file or the fixture.";
+
+  const controlsLocked = live || busy !== null;
 
   if (mode === "hidden") {
     return (
@@ -369,7 +359,7 @@ function App() {
           <section className="hidden-card" aria-label="Hidden mode">
             <h2>Whistle is running quietly</h2>
             <p>
-              Press <kbd>Alt</kbd> + <kbd>Space</kbd> to start or pause dictation, or{" "}
+              Press <kbd>Alt</kbd> + <kbd>Space</kbd> to start or stop live dictation, or{" "}
               <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd> to bring the window back.
             </p>
             <p>System tray integration is not built yet. This card is an in-app preview.</p>
@@ -388,7 +378,7 @@ function App() {
   }
 
   if (mode === "floating") {
-    const snippet = visibleWords.slice(-10);
+    const last = segments[segments.length - 1];
     return (
       <div className="app" data-theme={theme}>
         <div
@@ -409,23 +399,20 @@ function App() {
             onKeyDown={nudgePill}
           />
           <span className="dot" data-status={status} aria-hidden="true" />
-          <span className="vad" data-state={vadState}>
-            {vadLabel}
+          <span className="vad" data-state={live ? vad : "off"}>
+            {live ? `VAD: ${vad}` : "Off"}
           </span>
           <div className="pill-text">
-            {snippet.length === 0
-              ? "Waiting for speech"
-              : snippet.map((w) => (
-                  <span key={w.id} className={w.status === "draft" ? "word draft" : "word"}>
-                    {w.text}{" "}
-                  </span>
-                ))}
+            {last ? (
+              <>
+                {last.confirmed} <span className="draft">{last.tentative}</span>
+              </>
+            ) : (
+              "Waiting for speech"
+            )}
           </div>
-          <button type="button" className="btn" onClick={toggleDictation} disabled={busy}>
-            {listening ? "Pause" : "Start"}
-          </button>
-          <button type="button" className="btn" onClick={testFixture} disabled={busy}>
-            Test
+          <button type="button" className="btn" onClick={() => void toggleLive()} disabled={busy !== null && !live}>
+            {live ? "Stop" : "Start"}
           </button>
           <button type="button" className="btn btn-ghost" onClick={() => setMode("full")}>
             Expand
@@ -464,7 +451,7 @@ function App() {
         <main className="main-col">
           <div className="canvas-head">
             <span>Live transcript | {langLabel}</span>
-            <button type="button" className="btn btn-ghost" onClick={clearTranscript} disabled={busy}>
+            <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={live || busy !== null}>
               Clear
             </button>
           </div>
@@ -474,82 +461,175 @@ function App() {
               {error}
             </p>
           )}
+          {warning && !error && (
+            <p className="notice" role="status">
+              {warning}
+            </p>
+          )}
 
           <div className="canvas">
-            {visibleWords.length === 0 ? (
+            {segments.length === 0 ? (
               <p className="placeholder">{placeholder}</p>
             ) : (
-              <p className="words">
-                {visibleWords.map((w) => (
-                  <span key={w.id} className={`word ${w.status}${w.revised ? " revised" : ""}`}>
-                    {w.text}{" "}
-                  </span>
-                ))}
-                {listening && <span className="caret" aria-hidden="true" />}
-              </p>
+              segments.map((seg) => (
+                <p key={seg.id} className="segment">
+                  {textView === "raw" ? (
+                    seg.raw
+                  ) : (
+                    <>
+                      {seg.confirmed}{" "}
+                      {showDrafts && seg.tentative && <span className="draft">{seg.tentative}</span>}
+                    </>
+                  )}
+                  {live && seg === segments[segments.length - 1] && (
+                    <span className="caret" aria-hidden="true" />
+                  )}
+                </p>
+              ))
             )}
-          </div>
-
-          <div className="timeline" aria-hidden="true">
-            {sim.words.slice(-48).map((w) => (
-              <span key={w.id} className={w.status} title={w.text} />
-            ))}
           </div>
 
           <div className="telemetry" aria-label="Telemetry">
             <span>
+              Input <strong>{liveInfo ? `${liveInfo.input_rate} Hz to 16000 Hz` : "-"}</strong>
+            </span>
+            <span>
+              Last tick <strong>{latest ? `${latest.process_ms} ms` : "-"}</strong>
+            </span>
+            <span>
+              TTFT <strong>{latest ? `${latest.ttft_ms.toFixed(0)} ms` : "-"}</strong>
+            </span>
+            <span>
+              Decode <strong>{latest ? `${latest.decode_tps.toFixed(1)} tok/s` : "-"}</strong>
+            </span>
+            <span>
               Language <strong>{langLabel}</strong>
-            </span>
-            <span>
-              TTFT <strong>{result ? `${result.ttft_ms.toFixed(0)} ms` : "-"}</strong>
-            </span>
-            <span>
-              Decode <strong>{result ? `${result.decode_tps.toFixed(1)} tok/s` : "-"}</strong>
-            </span>
-            <span>
-              Delay (sim) <strong>{delayMs} ms</strong>
-            </span>
-            <span>
-              Stability (sim) <strong>{stability}%</strong>
             </span>
           </div>
 
           <div className="actionbar">
-            <button type="button" className="btn btn-primary" onClick={testFixture} disabled={busy}>
-              {running === "fixture" ? "Transcribing..." : "Test Whistle Fixture"}
+            <button
+              type="button"
+              className={live ? "btn" : "btn btn-primary"}
+              onClick={() => void toggleLive()}
+              disabled={busy !== null}
+            >
+              {live ? "Stop live dictation" : "Start live dictation"}
             </button>
-            <button type="button" className="btn" onClick={pickAudioFile} disabled={busy}>
-              {running === "file" ? "Transcribing..." : "Transcribe Audio File..."}
+            <button type="button" className="btn" onClick={testFixture} disabled={controlsLocked}>
+              {busy === "fixture" ? "Transcribing..." : "Test Whistle Fixture"}
+            </button>
+            <button type="button" className="btn" onClick={() => void pickAudioFile()} disabled={controlsLocked}>
+              {busy === "file" ? "Transcribing..." : "Transcribe Audio File..."}
             </button>
             {audioName && (
               <span className="file" title={audioPath}>
                 {audioName}
               </span>
             )}
-            <button type="button" className="btn" onClick={toggleDictation} disabled={busy}>
-              {listening ? "Stop dictation" : "Start dictation"}
-            </button>
-            <label className="field" htmlFor="mic">
-              Microphone
-              <select id="mic" value={mic} onChange={(e) => setMic(e.target.value)}>
-                {MICS.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <meter min={0} max={100} value={Math.round(level)} aria-label="Simulated input level" />
-            <span className="vad" data-state={vadState}>
-              {vadLabel}
+            <div className="mic" title={liveInfo?.device ?? "Default microphone"}>
+              <span className="muted">Mic</span>
+              <meter
+                min={0}
+                max={100}
+                value={Math.min(100, Math.round(level * 400))}
+                aria-label="Microphone level"
+              />
+            </div>
+            <span className="vad" data-state={live ? vad : "off"}>
+              {live ? `VAD: ${vad}` : "VAD: off"}
             </span>
             <span className="hint">
-              <kbd>Alt</kbd> + <kbd>Space</kbd> toggle dictation
+              <kbd>Alt</kbd> + <kbd>Space</kbd> start or stop
             </span>
           </div>
 
+          <details className="inspector">
+            <summary>Pipeline stage inspector</summary>
+            <div className="inspector-body">
+              <Segmented
+                label="Text view"
+                options={TEXT_VIEW_OPTIONS}
+                value={textView}
+                onChange={setTextView}
+              />
+
+              <div className="stages">
+                <dl>
+                  <dt>Audio / VAD</dt>
+                  <dd>sample_rate {latest ? latest.sample_rate : "-"} Hz</dd>
+                  <dd>rms_level {latest ? latest.rms_level.toFixed(4) : "-"}</dd>
+                  <dd>vad_state {latest ? latest.vad_state : "-"}</dd>
+                  <dd>window_sec {latest ? latest.window_sec.toFixed(2) : "-"}</dd>
+                  <dd>xruns {latest ? latest.xruns : "-"}</dd>
+                </dl>
+                <dl>
+                  <dt>Runner / model</dt>
+                  <dd>process_ms {latest ? latest.process_ms : "-"}</dd>
+                  <dd>queued_ticks {latest ? latest.queued_ticks : "-"}</dd>
+                  <dd>ttft_ms {latest ? latest.ttft_ms.toFixed(0) : "-"}</dd>
+                  <dd>decode_tps {latest ? latest.decode_tps.toFixed(1) : "-"}</dd>
+                </dl>
+                <dl>
+                  <dt>LocalAgreement-2</dt>
+                  <dd>lcp_len {latest ? latest.lcp_len : "-"}</dd>
+                  <dd>committed_count {latest ? latest.committed_count : "-"}</dd>
+                  <dd>committed_new {latest ? latest.committed_new : "-"}</dd>
+                  <dd>tentative_count {latest ? latest.tentative_count : "-"}</dd>
+                  <dd>final_flush {latest ? String(latest.final_flush) : "-"}</dd>
+                </dl>
+              </div>
+
+              <div className="tick-log" role="region" aria-label="Recent ticks">
+                {ticks.length === 0 ? (
+                  <p className="muted">No ticks yet. Start live dictation and speak.</p>
+                ) : (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Tick</th>
+                        <th scope="col">Utt</th>
+                        <th scope="col">VAD</th>
+                        <th scope="col">ms</th>
+                        <th scope="col">Queued</th>
+                        <th scope="col">LCP</th>
+                        <th scope="col">+Commit</th>
+                        <th scope="col">Tent.</th>
+                        <th scope="col">Final</th>
+                        <th scope="col">Text</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {[...ticks]
+                        .reverse()
+                        .slice(0, 20)
+                        .map((t) => (
+                          <tr key={t.tick}>
+                            <td>{t.tick}</td>
+                            <td>{t.utterance}</td>
+                            <td>{t.vad_state}</td>
+                            <td>{t.process_ms}</td>
+                            <td>{t.queued_ticks}</td>
+                            <td>{t.lcp_len}</td>
+                            <td>{t.committed_new}</td>
+                            <td>{t.tentative_count}</td>
+                            <td>{t.final_flush ? "yes" : "no"}</td>
+                            <td className="tick-text">
+                              {textView === "raw"
+                                ? t.raw_text
+                                : [t.confirmed_text, t.tentative_text].filter(Boolean).join(" ")}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          </details>
+
           <details className="diagnostics">
-            <summary>Diagnostics</summary>
+            <summary>Last file or fixture run</summary>
             {result ? (
               <>
                 <p className="muted">cactus.exe stdout</p>
@@ -562,7 +642,7 @@ function App() {
                 )}
               </>
             ) : (
-              <p className="muted">Run Test Whistle Fixture to see the raw runner output.</p>
+              <p className="muted">Run Test Whistle Fixture or a file to see the raw runner output.</p>
             )}
           </details>
         </main>
@@ -589,53 +669,36 @@ function App() {
                   </button>
                 ))}
               </div>
-              <p className="muted">Test Whistle Fixture always runs whistle.cact.</p>
-            </div>
-
-            <div className="group">
-              <div className="row-between">
-                <label className="label" htmlFor="speed">
-                  Speed vs accuracy
-                </label>
-                <span className="muted">{speedLabel}</span>
-              </div>
-              <input
-                id="speed"
-                type="range"
-                min={0}
-                max={100}
-                value={speed}
-                onChange={(e) => setSpeed(Number(e.target.value))}
-              />
-              <div className="row-between muted">
-                <span>Faster</span>
-                <span>More accurate</span>
-              </div>
+              <p className="muted">Live dictation and the fixture always run whistle.cact.</p>
             </div>
 
             <div className="group">
               <label className="label" htmlFor="lang">
                 Language
               </label>
-              <select id="lang" value={language} onChange={(e) => setLanguage(e.target.value)}>
+              <select
+                id="lang"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                disabled={live}
+              >
                 {LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>
-                    {l.name} ({l.code})
+                    {l.code === "auto" ? l.name : `${l.name} (${l.code})`}
                   </option>
                 ))}
               </select>
               <p className="muted">
-                Used for audio files. Auto-detect lets Whistle pick the language. Supported: en, de,
-                fr, es, it, nl and pl.
+                Applies when a session starts. Auto-detect lets Whistle pick the language.
               </p>
             </div>
 
             <div className="group row-between">
               <div>
                 <div className="label" id="drafts-label">
-                  Show draft words
+                  Show tentative words
                 </div>
-                <div className="muted">Tentative words in italics</div>
+                <div className="muted">Unconfirmed words in italics</div>
               </div>
               <button
                 type="button"

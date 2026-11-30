@@ -1,3 +1,6 @@
+mod agreement;
+mod live;
+
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -116,7 +119,11 @@ fn validate_whistle_wav(fmt: &WavFormat) -> Result<(), String> {
 
 /// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
 /// Shared by the fixture and file commands. Blocking: call from spawn_blocking.
-fn run_whistle(audio: &Path, language: Option<&str>) -> Result<TranscriptResult, String> {
+fn run_whistle(
+    audio: &Path,
+    language: Option<&str>,
+    threads: Option<u32>,
+) -> Result<TranscriptResult, String> {
     if let Some(lang) = language {
         if !WHISTLE_LANGUAGES.contains(&lang) {
             return Err(format!("Unsupported language code: {lang}."));
@@ -128,6 +135,9 @@ fn run_whistle(audio: &Path, language: Option<&str>) -> Result<TranscriptResult,
     cmd.arg("--model").arg(vendor.join("whistle.cact")).arg("--audio").arg(audio);
     if let Some(lang) = language {
         cmd.arg("--audio-language").arg(lang);
+    }
+    if let Some(n) = threads {
+        cmd.arg("--threads").arg(n.to_string());
     }
     #[cfg(windows)]
     {
@@ -164,7 +174,7 @@ fn run_whistle(audio: &Path, language: Option<&str>) -> Result<TranscriptResult,
 /// ponytail: no timeout yet. Add one if the runner can hang on bad input.
 #[tauri::command]
 async fn transcribe_fixture() -> Result<TranscriptResult, String> {
-    tauri::async_runtime::spawn_blocking(|| run_whistle(Path::new(FIXTURE_WAV), None))
+    tauri::async_runtime::spawn_blocking(|| run_whistle(Path::new(FIXTURE_WAV), None, None))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -179,7 +189,7 @@ async fn transcribe_audio_file(
         let audio = PathBuf::from(&path);
         let fmt = read_wav_format(&audio)?;
         validate_whistle_wav(&fmt)?;
-        run_whistle(&audio, language.as_deref())
+        run_whistle(&audio, language.as_deref(), None)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -190,7 +200,13 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![transcribe_fixture, transcribe_audio_file])
+        .manage(live::LiveState::default())
+        .invoke_handler(tauri::generate_handler![
+            transcribe_fixture,
+            transcribe_audio_file,
+            live::live_start,
+            live::live_stop
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

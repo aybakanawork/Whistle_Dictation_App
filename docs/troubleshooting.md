@@ -52,3 +52,44 @@
 
 - Any frontend code with `core:default` can call it with any path. The command only transcribes a file that passes the WAV header check. Otherwise it returns an error without running `cactus.exe`.
 - Remaining exposure: the header is read from any path the user account can read. Valid WAV contents are sent back to the UI as text. Acceptable for a local single-user app. Revisit if the app loads remote content.
+
+## Each live tick reloads whistle.cact because cactus.exe is one-shot
+
+- Signature: `process_ms` in the stage inspector is the full cost of one `cactus.exe` run, including model load. If it's above 2000 ms, ticks are skipped and `queued_ticks` grows.
+- Root cause: the CLI loads `whistle.cact` on every call. The Live pipeline calls it every tick.
+- Status: open, not measured yet on a live session. First check `process_ms` for real speech.
+- Upgrade path: `cactus.exe --serve` keeps the model loaded, but its documented endpoint is text (`POST /complete`), not audio. Audio streaming would need a different interface or the FFI route.
+
+## Live VAD thresholds are untuned
+
+- The VAD uses `rms > max(3 x noise_floor, 0.01)`, where the noise floor is a slow average over silence frames. Pre-roll is 250 ms and hangover is 500 ms.
+- If speech gets clipped, lower the factor or the 0.01 minimum. If silence gets decoded, raise them. The `rms_level` and `vad_state` fields in the stage inspector show what the VAD sees.
+
+## cargo test harness crashes at load time with STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139)
+
+- Same cause as the earlier test-harness entry above. Standalone tests for code with no Tauri dependency avoid this. `agreement.rs` is one such file: run it with `rustc +stable-x86_64-pc-windows-gnu --edition 2021 --test src-tauri/src/agreement.rs -o <exe>` and then run the exe.
+
+## Background runner output sometimes comes back empty on this machine
+
+- Symptom: `control_pwsh_process` and `execute_pwsh` return no output, and the redirected log file is never created. The command may still have run.
+- Workaround: write results to a file with PowerShell (`cmd | Out-File`) and read the file. Check file timestamps (`Get-Item ... | LastWriteTime`) to confirm a build ran after an edit.
+
+## cpal 0.18 and rubato 5.x APIs differ from older examples
+
+- `cpal::Stream` is built and kept on the pipeline thread (`pipeline_thread`), so it never crosses threads.
+- rubato 5.x needs `audioadapter` buffers for `process`. The app pins rubato 0.16.2 (`FftFixedIn::<f32>::new(in_rate, 16000, chunk, 2, 1)`, `process(&[Vec<f32>], None)`).
+
+## "Microphone stream error: A buffer underrun or overrun occurred." ends live dictation
+
+- Signature: `Microphone stream error: A buffer underrun or overrun occurred.` The live session stops.
+- Root cause: cpal reports this as `ErrorKind::Xrun`. The first version treated every stream error as fatal, so one glitch ended the session.
+- Likely trigger, not confirmed: `cactus.exe` defaults to up to 4 threads. A decode can take the cores the WASAPI capture thread needs.
+- Fix applied:
+  - `Xrun` is now a warning. It emits `live-warning`, increments an `xruns` counter shown in the stage inspector, and the session keeps running. Other stream errors still end the session.
+  - Live decodes run with `cactus.exe --threads 2` (`LIVE_THREADS` in `live.rs`). File and fixture runs keep the default.
+- Check after testing: if `xruns` still climbs, the cause is not the runner's thread count. Then try a larger device buffer or lower the decoder priority. If decodes are too slow with 2 threads, raise `LIVE_THREADS`.
+
+## PowerShell blocks npm.ps1 with "running scripts is disabled"
+
+- Signature: `npm : File C:\Program Files\nodejs\npm.ps1 cannot be loaded because running scripts is disabled on this system.`
+- Workaround: call `npm.cmd` from PowerShell (`cmd /c npm.cmd run build`), or call `npm` from cmd.

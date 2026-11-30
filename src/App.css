@@ -640,3 +640,117 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.draft {
+  color: var(--draft);
+  font-style: italic;
+}
+
+.segment {
+  margin: 0 0 14px;
+  font-size: 22px;
+  line-height: 1.6;
+}
+
+.mic {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mic meter {
+  width: 100px;
+}
+
+.inspector {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  padding: 10px 16px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.inspector summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.inspector-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 10px 0 6px;
+}
+
+.stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.stages dl {
+  margin: 0;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.stages dt {
+  margin-bottom: 6px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.stages dd {
+  margin: 2px 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.tick-log {
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.tick-log table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.tick-log th,
+.tick-log td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.tick-log th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tick-log .tick-text {
+  white-space: normal;
+  min-width: 240px;
+  color: var(--text);
+}
+
+.notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--warn);
+  color: var(--warn);
+  font-size: 13px;
+}
