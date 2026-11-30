@@ -93,3 +93,29 @@
 
 - Signature: `npm : File C:\Program Files\nodejs\npm.ps1 cannot be loaded because running scripts is disabled on this system.`
 - Workaround: call `npm.cmd` from PowerShell (`cmd /c npm.cmd run build`), or call `npm` from cmd.
+
+## Audio callback did allocations and channel sends on every buffer (xrun source, fixed)
+
+- Signature: `A buffer underrun or overrun occurred.` from `cpal::ErrorKind::Xrun` during live dictation, with the session continuing.
+- Source found: `open_input` in `src-tauri/src/live.rs`. The cpal input callback called `send_mono`, which built a new `Vec<f32>` with `collect()` and sent it over `mpsc` on every callback. The error path also built a `String`. Nothing in the callback resampled, wrote files, or took a lock. Resampling runs on the pipeline thread.
+- Likely contributor, not measured: the allocations and the channel hand-off compete for the heap with the decoder thread, which allocates heavily (sample clones, process spawn). Also, the decode runs on other cores, and cpal does not raise the capture thread's priority.
+- Fix applied:
+  - The callback pulls a buffer from a pool (`POOL_BUFFERS` of capacity `POOL_CAPACITY`). The pipeline returns each buffer after use, so steady-state callbacks don't allocate.
+  - Fixed 1024-frame callbacks (`LIVE_BUFFER_FRAMES`) when the device's advertised range includes it. If that range is missing or the driver rejects the size, the stream uses `BufferSize::Default`. The `Buffer` value in the telemetry strip shows which one is active.
+  - Underruns and overruns are a `live-xrun` event with a running total. The UI shows a notice with the count. Fatal stream errors still show as an alert and stop the session.
+- Does the stream keep running after an Xrun? Yes. Our code never stops or restarts the stream on `Xrun`. cpal documents it as a potential glitch rather than a stream failure. I did not read cpal's WASAPI backend source to confirm the behavior inside the driver.
+- Caveat: cpal's docs say `BufferSize::Default` is often large, so a 1024-frame fixed size may be smaller than your device default. If `xruns` gets worse, set `LIVE_BUFFER_FRAMES` to a larger value or disable the fixed size (`fixed_ok = false`).
+
+## Sentences split at breaths because the utterance ended after 500 ms of silence
+
+- Signature: one sentence appears as two segments, or two separate paragraphs, when the speaker takes a breath.
+- Root cause: the utterance end timeout (`HANGOVER`, 500 ms) was the same as the pause that should only pause decode ticks. At that point the buffer was flushed and the LocalAgreement-2 state reset, so the next decode had no context from before the breath.
+- Fix: separate the two timeouts. `PAUSE_HANG` (550 ms) pauses ticks. `UTTERANCE_END` (1.7 s) ends the utterance. The UI joins segments with spaces and uses a paragraph break only for pauses over 3 s or a new session.
+- If it still splits: lengthen `UTTERANCE_END`. If transcripts lag too much after pauses: shorten it, or add a tick at the start of each pause.
+- Watch for: tentative words stay unconfirmed during pauses, because no ticks run. That is expected.
+
+## Debug WAVs fill the disk over a long session
+
+- Signature: `%APPDATA%\com.whistle.dictation\debug_audio\` grows quickly. Each file is a whole decode window (up to 30 s, about 960 KB), and one is saved on every 2 s tick.
+- Status: no pruning yet. Turn off "Save debug audio" in Settings, or set `DEBUG_AUDIO_DEFAULT` to `false`, when you're not testing.
+- If you need pruning: delete the oldest files after a size or count limit, in `decoder_thread`, before writing.

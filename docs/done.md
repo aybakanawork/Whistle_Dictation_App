@@ -100,3 +100,47 @@
 - Live decodes use `cactus.exe --threads 2` (`LIVE_THREADS`), leaving cores free for capture. File and fixture runs keep the default. `run_whistle` takes an optional thread count.
 - Verification: `cargo +stable-x86_64-pc-windows-gnu build` exits 0 (binary is newer than the edited sources). `npm run build` passes (tsc and Vite ran to completion).
 - Not verified: whether the xruns stop. The thread-count change is a hypothesis. Check `xruns` during a live session.
+
+## Slice 3 fix 2: allocation-free capture callback, fixed buffer size, and xrun notice
+
+- Investigated: the xrun source is the cpal input callback in `open_input` (`live.rs`). The callback allocated a `Vec` and sent it over `mpsc` for every buffer. The error callback allocated a `String` per event. No resampling, file I/O, or locks ran in the callback.
+- Changed:
+  - Buffer recycling: the callback takes a buffer from a pool. The pipeline returns each buffer after use (`run_loop`). New buffers are only made if the pool runs dry.
+  - Buffer size: `BufferSize::Fixed(LIVE_BUFFER_FRAMES = 1024)` when the device's advertised range includes it. Otherwise, or if the driver rejects it, `BufferSize::Default`. Reported as `buffer` in `LiveInfo` and shown in the telemetry strip.
+  - Xrun events: `Event::Xrun` increments a counter and emits `live-xrun { total }`. The UI shows a non-blocking notice with the count. Fatal errors still stop the session with an alert.
+  - `run_whistle` (shared by live, file, and fixture paths) is unchanged apart from taking the optional thread count from the previous fix.
+- Verification: `cargo +stable-x86_64-pc-windows-gnu build` exits 0, with only the pre-existing manifest warning. `npm run build` exits 0.
+- Not verified: whether the xruns stop on your machine. Check the `xruns` count and the `Buffer` value during a live session.
+
+## Slice 3 fix 3: sentence continuity (endpointing and inline joining)
+
+- Found: the VAD ended an utterance after 500 ms of silence (`HANGOVER`). That flushed the audio buffer and reset LocalAgreement-2, so a breath split a sentence. The UI also made each utterance its own `<p>`, which put a paragraph break on every flush.
+- Endpointing (`src-tauri/src/live.rs`):
+  - `PAUSE_HANG` = 550 ms: ticks pause after this much silence. The utterance stays open.
+  - `UTTERANCE_END` = 1.7 s of continuous silence: final flush, then the buffer and LocalAgreement-2 state reset.
+  - `PREROLL` = 400 ms (was 250 ms). At each flush, the last 400 ms of the flushed buffer is kept as the lead-in for the next utterance. It's silence, so it doesn't repeat committed words.
+  - Speech resuming inside the 1.7 s window continues the same utterance, with the same agreement state.
+- Joining (`src/App.tsx`):
+  - One inline transcript paragraph instead of one `<p>` per utterance.
+  - Segments join with a single space. A paragraph break (two `<br>`) is used only when the pause before a segment is over `PARAGRAPH_GAP_MS` = 3000 ms, or when a new session starts (each Start).
+  - Pause length comes from `speech_end_ms`, the wall-clock time of the last speech frame (new `TickEvent` field), compared with the next utterance's start (its id, unix ms).
+- Unchanged: the 2 s tick, LocalAgreement-2, `cactus.exe`, the 30 s forced cut, and the file and fixture commands.
+- Trade-offs:
+  - No ticks run during pauses over 550 ms. Tentative words from before a pause stay tentative until the flush at 1.7 s of silence. Words can appear to lag for up to about 1.7 s.
+  - Each flush decodes up to 1.7 s of trailing silence, so decodes after pauses cost a little more.
+- Verification: `cargo +stable-x86_64-pc-windows-gnu build` exit 0 (only the pre-existing manifest warning). `npm run build` exit 0.
+- Not verified: a live session. Check that a breath keeps the sentence in one segment, and that a pause over 3 s starts a new paragraph.
+
+## Slice 3 debug audio: save each decode window as the exact WAV cactus.exe reads
+
+- Found: live dictation wrote one temp file per process (`temp_dir()/whistle_live_<pid>.wav`), overwrote it every tick, and deleted it when the session ended. Debug files use a different folder and names, so they can't collide with it or be wiped by it.
+- Toggle: `save_debug_audio` is `DEBUG_AUDIO_DEFAULT` (`true`). The UI switch in Settings sets it at runtime through `live_set_debug_audio`, and the setting is read on every tick, so it works during a session. It resets to the default on restart. Set the constant to `false` to default to off.
+- When on: each tick writes its window once, to `<app data>\debug_audio\dictation_<UTC yyyymmdd_hhmmss_mmm>_utt<utterance>_tick<NNN>.wav`, and `cactus.exe` reads that same file. The file is the exact 16 kHz mono 16-bit PCM buffer, so there's no second copy. Files are kept.
+- When off: the original temp-file path runs unchanged, with no extra writes and no files kept.
+- Visibility: each `live-tick` carries `debug_wav` (empty when off). The inspector's Audio/VAD section shows the latest path. Settings shows the folder.
+- Location: `%APPDATA%\com.whistle.dictation\debug_audio\`. That's outside the repo. `.gitignore` also lists `debug_audio/` and `src-tauri/debug_audio/` in case they're ever written under the repo.
+- Trade-offs:
+  - Files are never deleted. Each one holds a whole window (up to 30 s, about 960 KB), and a window is saved on every 2 s tick. A long session can write many megabytes. Pruning is not built yet.
+  - Timestamps are UTC.
+- Verification: `cargo +stable-x86_64-pc-windows-gnu build` exit 0 (only the pre-existing manifest warning). `npm run build` exit 0. The UTC name calculation was checked by hand for the Unix epoch (1970-01-01).
+- Not verified: a live session that writes files and plays back correctly.

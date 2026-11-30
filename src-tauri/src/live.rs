@@ -20,9 +20,18 @@ use crate::agreement::Agreement;
 
 const TARGET_RATE: u32 = 16_000;
 const FRAME: usize = 480; // 30 ms at 16 kHz
-const PREROLL: usize = 4_000; // 250 ms kept from before speech starts
-const HANGOVER: usize = 8_000; // 500 ms of silence before an utterance ends
+// Lead-in audio kept before speech starts. It also carries over from the last flush.
+const PREROLL: usize = 6_400; // 400 ms
+// Ticks pause after this much silence, but the utterance stays open so it keeps its context.
+const PAUSE_HANG: usize = 8_800; // 550 ms
+// Continuous silence this long ends the utterance: final flush, then the agreement state resets.
+const UTTERANCE_END: usize = 27_200; // 1.7 s
 const TICK: Duration = Duration::from_secs(2);
+// Debug recordings: each decode window is saved as the exact WAV that cactus.exe reads.
+// The toggle is in the UI. This sets its value at app start. Change it here to default to off.
+const DEBUG_AUDIO_DEFAULT: bool = true;
+// Folder under the app data directory (e.g. %APPDATA%\com.whistle.dictation\debug_audio).
+const DEBUG_DIR_NAME: &str = "debug_audio";
 // ponytail: forced cut at 30 s so one decode stays bounded. Upgrade: sentence-boundary cuts.
 const MAX_WINDOW: usize = 30 * TARGET_RATE as usize;
 const RESAMPLE_CHUNK: usize = 1_024; // input frames per resampler call
@@ -30,6 +39,11 @@ const LEVEL_EVERY_FRAMES: u32 = 3; // about 11 level updates per second
 // ponytail: cactus.exe defaults to up to 4 threads, which can starve the audio thread (xruns).
 // Two threads leave cores free for capture. Raise it if decodes are too slow.
 const LIVE_THREADS: u32 = 2;
+// Requested capture callback size in frames. Used only when the device's advertised range includes it.
+const LIVE_BUFFER_FRAMES: u32 = 1_024;
+// Recycled capture buffers. The audio callback reuses them instead of allocating every callback.
+const POOL_BUFFERS: usize = 16;
+const POOL_CAPACITY: usize = 8_192;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,9 +55,14 @@ pub enum VadState {
 
 enum Event {
     Audio(Vec<f32>),
-    Xrun(String),
+    Xrun,
     Error(String),
     Stop,
+}
+
+#[derive(Serialize, Clone)]
+struct XrunEvent {
+    total: u32,
 }
 
 struct Job {
@@ -55,6 +74,7 @@ struct Job {
     rms_level: f32,
     vad_state: VadState,
     xruns: u32,
+    speech_end_ms: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -64,6 +84,7 @@ pub struct LiveInfo {
     channels: u16,
     sample_format: String,
     sample_rate: u32,
+    buffer: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -87,6 +108,8 @@ struct TickEvent {
     vad_state: VadState,
     window_sec: f32,
     xruns: u32,
+    // Unix ms of the last frame that had speech. The UI uses it to tell pauses from paragraph breaks.
+    speech_end_ms: u64,
     // Runner / model stage
     process_ms: u64,
     queued_ticks: u32,
@@ -101,12 +124,62 @@ struct TickEvent {
     final_flush: bool,
     confirmed_text: String,
     tentative_text: String,
+    // Path of the saved debug WAV for this window, or empty when debug audio is off.
+    debug_wav: String,
 }
 
-#[derive(Default)]
 pub struct LiveState {
     tx: Mutex<Option<Sender<Event>>>,
     running: Arc<AtomicBool>,
+    debug_audio: Arc<AtomicBool>,
+}
+
+impl LiveState {
+    pub fn new() -> Self {
+        LiveState {
+            tx: Mutex::new(None),
+            running: Arc::new(AtomicBool::new(false)),
+            debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
+        }
+    }
+}
+
+// Shared by the pipeline and the decoder. `enabled` is read on every tick, so the toggle
+// takes effect on the next decode, including during a live session.
+#[derive(Clone)]
+struct DebugSink {
+    enabled: Arc<AtomicBool>,
+    dir: PathBuf,
+}
+
+#[derive(Serialize, Clone)]
+pub struct DebugConfig {
+    enabled: bool,
+    dir: String,
+}
+
+#[tauri::command]
+pub fn live_debug_config(app: AppHandle) -> Result<DebugConfig, String> {
+    let state = app.state::<LiveState>();
+    let dir = debug_dir(&app)?;
+    Ok(DebugConfig {
+        enabled: state.debug_audio.load(Ordering::SeqCst),
+        dir: dir.display().to_string(),
+    })
+}
+
+#[tauri::command]
+pub fn live_set_debug_audio(app: AppHandle, enabled: bool) {
+    app.state::<LiveState>()
+        .debug_audio
+        .store(enabled, Ordering::SeqCst);
+}
+
+fn debug_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_data_dir()
+        .map(|d| d.join(DEBUG_DIR_NAME))
+        .map_err(|e| format!("Cannot find the app data folder: {e}"))
 }
 
 #[tauri::command]
@@ -129,6 +202,11 @@ pub fn live_stop(app: AppHandle) -> Result<(), String> {
 
 fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let state = app.state::<LiveState>();
+    // Resolve the debug folder before claiming the session, so a path error cannot leave it stuck.
+    let debug = DebugSink {
+        enabled: state.debug_audio.clone(),
+        dir: debug_dir(&app)?,
+    };
     if state.running.swap(true, Ordering::SeqCst) {
         return Err("Live dictation is already running.".to_string());
     }
@@ -138,7 +216,9 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let running = state.running.clone();
     let thread_app = app.clone();
     let thread_tx = tx.clone();
-    thread::spawn(move || pipeline_thread(thread_app, language, thread_tx, rx, ready_tx, running));
+    thread::spawn(move || {
+        pipeline_thread(thread_app, language, thread_tx, rx, ready_tx, running, debug)
+    });
 
     match ready_rx.recv() {
         Ok(Ok(info)) => {
@@ -156,6 +236,7 @@ struct Capture {
     stream: cpal::Stream,
     info: LiveInfo,
     resampler: Option<FftFixedIn<f32>>,
+    pool: Sender<Vec<f32>>,
 }
 
 fn pipeline_thread(
@@ -165,6 +246,7 @@ fn pipeline_thread(
     rx: Receiver<Event>,
     ready: Sender<Result<LiveInfo, String>>,
     running: Arc<AtomicBool>,
+    debug: DebugSink,
 ) {
     // The stream is built and kept on this thread, so it never moves between threads.
     let capture = match setup_capture(tx) {
@@ -175,7 +257,12 @@ fn pipeline_thread(
             return;
         }
     };
-    let Capture { stream, info, resampler } = capture;
+    let Capture {
+        stream,
+        info,
+        resampler,
+        pool,
+    } = capture;
 
     let wav = std::env::temp_dir().join(format!("whistle_live_{}.wav", std::process::id()));
     let (job_tx, job_rx) = mpsc::channel::<Job>();
@@ -183,14 +270,14 @@ fn pipeline_thread(
     {
         let app = app.clone();
         let in_flight = in_flight.clone();
-        thread::spawn(move || decoder_thread(app, language, job_rx, in_flight, wav));
+        thread::spawn(move || decoder_thread(app, language, job_rx, in_flight, wav, debug));
     }
 
     let mut pipe = Pipeline::new(app.clone(), job_tx, in_flight);
     let _ = ready.send(Ok(info));
     let _ = app.emit("live-state", StateEvent { running: true });
 
-    if let Err(e) = run_loop(&mut pipe, rx, resampler) {
+    if let Err(e) = run_loop(&mut pipe, rx, resampler, pool) {
         let _ = app.emit("live-error", e);
     }
 
@@ -213,36 +300,29 @@ fn setup_capture(tx: Sender<Event>) -> Result<Capture, String> {
     let rate = config.sample_rate;
     let channels = config.channels;
 
-    let err_tx = tx.clone();
-    let on_error = move |e: cpal::Error| {
-        // Overruns and underruns are glitches, not a dead device. Only other errors end the session.
-        let msg = e.to_string();
-        let event = if e.kind() == cpal::ErrorKind::Xrun {
-            Event::Xrun(msg)
-        } else {
-            Event::Error(msg)
+    // Use a fixed callback size only when the device advertises a range that includes it.
+    // If the driver rejects it anyway, fall back to the default rather than fail.
+    let fixed_ok = match supported.buffer_size() {
+        cpal::SupportedBufferSize::Range { min, max } => (*min..=*max).contains(&LIVE_BUFFER_FRAMES),
+        cpal::SupportedBufferSize::Unknown => false,
+    };
+    let (stream, pool, buffer) = if fixed_ok {
+        let fixed = cpal::StreamConfig {
+            buffer_size: cpal::BufferSize::Fixed(LIVE_BUFFER_FRAMES),
+            ..config.clone()
         };
-        let _ = err_tx.send(event);
+        match open_input(&device, format, fixed, tx.clone()) {
+            Ok((stream, pool)) => (stream, pool, format!("fixed {LIVE_BUFFER_FRAMES} frames")),
+            Err(_) => {
+                let (stream, pool) = open_input(&device, format, config.clone(), tx)?;
+                (stream, pool, "default (fixed size rejected)".to_string())
+            }
+        }
+    } else {
+        let (stream, pool) = open_input(&device, format, config.clone(), tx)?;
+        (stream, pool, "default".to_string())
     };
 
-    let built = match format {
-        cpal::SampleFormat::F32 => device.build_input_stream::<f32, _, _>(
-            config,
-            move |data: &[f32], _: &cpal::InputCallbackInfo| send_mono(&tx, data, channels, |s| s),
-            on_error,
-            None,
-        ),
-        cpal::SampleFormat::I16 => device.build_input_stream::<i16, _, _>(
-            config,
-            move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                send_mono(&tx, data, channels, |s| s as f32 / 32768.0)
-            },
-            on_error,
-            None,
-        ),
-        other => return Err(format!("Unsupported microphone sample format: {other:?}.")),
-    };
-    let stream = built.map_err(|e| format!("Cannot open the microphone: {e}"))?;
     stream
         .play()
         .map_err(|e| format!("Cannot start the microphone: {e}"))?;
@@ -263,18 +343,77 @@ fn setup_capture(tx: Sender<Event>) -> Result<Capture, String> {
             channels,
             sample_format: format!("{format:?}"),
             sample_rate: TARGET_RATE,
+            buffer,
         },
         resampler,
+        pool,
     })
 }
 
-// Downmix interleaved frames to mono f32 and hand them to the pipeline.
-fn send_mono<T: Copy>(tx: &Sender<Event>, data: &[T], channels: u16, to_f32: impl Fn(T) -> f32) {
+// Builds an input stream. The callback only downmixes into a recycled buffer and hands it off.
+// It does no resampling, no logging, and no blocking work.
+fn open_input(
+    device: &cpal::Device,
+    format: cpal::SampleFormat,
+    config: cpal::StreamConfig,
+    tx: Sender<Event>,
+) -> Result<(cpal::Stream, Sender<Vec<f32>>), String> {
+    let (pool_tx, pool_rx) = mpsc::channel::<Vec<f32>>();
+    for _ in 0..POOL_BUFFERS {
+        let _ = pool_tx.send(Vec::with_capacity(POOL_CAPACITY));
+    }
+
+    let channels = config.channels;
+    let err_tx = tx.clone();
+    let on_error = move |e: cpal::Error| {
+        // Overruns and underruns are glitches, not a dead device. Only other errors end the session.
+        let event = if e.kind() == cpal::ErrorKind::Xrun {
+            Event::Xrun
+        } else {
+            Event::Error(e.to_string())
+        };
+        let _ = err_tx.send(event);
+    };
+
+    let built = match format {
+        cpal::SampleFormat::F32 => device.build_input_stream::<f32, _, _>(
+            config,
+            move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                send_mono(&tx, &pool_rx, data, channels, |s| s)
+            },
+            on_error,
+            None,
+        ),
+        cpal::SampleFormat::I16 => device.build_input_stream::<i16, _, _>(
+            config,
+            move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                send_mono(&tx, &pool_rx, data, channels, |s| s as f32 / 32768.0)
+            },
+            on_error,
+            None,
+        ),
+        other => return Err(format!("Unsupported microphone sample format: {other:?}.")),
+    };
+    let stream = built.map_err(|e| format!("Cannot open the microphone: {e}"))?;
+    Ok((stream, pool_tx))
+}
+
+// Downmixes interleaved frames to mono f32. Reuses a buffer returned by the pipeline,
+// so steady-state callbacks do not allocate.
+fn send_mono<T: Copy>(
+    tx: &Sender<Event>,
+    pool: &Receiver<Vec<f32>>,
+    data: &[T],
+    channels: u16,
+    to_f32: impl Fn(T) -> f32,
+) {
     let ch = channels.max(1) as usize;
-    let mono: Vec<f32> = data
-        .chunks(ch)
-        .map(|frame| frame.iter().map(|&s| to_f32(s)).sum::<f32>() / frame.len() as f32)
-        .collect();
+    let mut mono = pool.try_recv().unwrap_or_default();
+    mono.clear();
+    mono.extend(
+        data.chunks(ch)
+            .map(|frame| frame.iter().map(|&s| to_f32(s)).sum::<f32>() / frame.len() as f32),
+    );
     let _ = tx.send(Event::Audio(mono));
 }
 
@@ -282,34 +421,37 @@ fn run_loop(
     pipe: &mut Pipeline,
     rx: Receiver<Event>,
     mut resampler: Option<FftFixedIn<f32>>,
+    pool: Sender<Vec<f32>>,
 ) -> Result<(), String> {
     let mut pending_in: Vec<f32> = Vec::new();
     let mut out16: Vec<f32> = Vec::new();
 
     loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
-            Ok(Event::Audio(mono)) => match resampler.as_mut() {
-                None => out16.extend_from_slice(&mono),
-                Some(r) => {
-                    pending_in.extend_from_slice(&mono);
-                    loop {
-                        let need = r.input_frames_next();
-                        if pending_in.len() < need {
-                            break;
+            Ok(Event::Audio(mono)) => {
+                match resampler.as_mut() {
+                    None => out16.extend_from_slice(&mono),
+                    Some(r) => {
+                        pending_in.extend_from_slice(&mono);
+                        loop {
+                            let need = r.input_frames_next();
+                            if pending_in.len() < need {
+                                break;
+                            }
+                            let chunk: Vec<f32> = pending_in.drain(..need).collect();
+                            let out = r
+                                .process(&[chunk], None)
+                                .map_err(|e| format!("Resampler failed: {e}"))?;
+                            out16.extend_from_slice(&out[0]);
                         }
-                        let chunk: Vec<f32> = pending_in.drain(..need).collect();
-                        let out = r
-                            .process(&[chunk], None)
-                            .map_err(|e| format!("Resampler failed: {e}"))?;
-                        out16.extend_from_slice(&out[0]);
                     }
                 }
-            },
-            Ok(Event::Xrun(msg)) => {
+                // Return the buffer to the audio callback for reuse.
+                let _ = pool.send(mono);
+            }
+            Ok(Event::Xrun) => {
                 pipe.xruns += 1;
-                let _ = pipe
-                    .app
-                    .emit("live-warning", format!("{msg} (total {})", pipe.xruns));
+                let _ = pipe.app.emit("live-xrun", XrunEvent { total: pipe.xruns });
             }
             Ok(Event::Error(e)) => return Err(format!("Microphone stream error: {e}")),
             Ok(Event::Stop) => {
@@ -338,7 +480,9 @@ struct Pipeline {
     preroll: Vec<i16>,
     buf: Vec<i16>,
     utterance: u64,
-    hangover_left: usize,
+    // Consecutive silent samples while in Hangover.
+    silence_run: usize,
+    last_speech_ms: u64,
     tick: u64,
     last_tick: Instant,
     frames_since_level: u32,
@@ -357,7 +501,8 @@ impl Pipeline {
             preroll: Vec::new(),
             buf: Vec::new(),
             utterance: 0,
-            hangover_left: 0,
+            silence_run: 0,
+            last_speech_ms: 0,
             tick: 0,
             last_tick: Instant::now(),
             frames_since_level: 0,
@@ -370,6 +515,9 @@ impl Pipeline {
         self.rms = rms;
         // ponytail: fixed threshold above a slow noise floor. Tune it from the level meter and tick log.
         let speech = rms > (self.floor * 3.0).max(0.01);
+        if speech {
+            self.last_speech_ms = unix_ms();
+        }
         let pcm: Vec<i16> = frame.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
 
         match self.state {
@@ -389,18 +537,21 @@ impl Pipeline {
                 self.buf.extend_from_slice(&pcm);
                 if !speech {
                     self.state = VadState::Hangover;
-                    self.hangover_left = HANGOVER;
+                    self.silence_run = frame.len();
                 }
             }
             VadState::Hangover => {
                 self.buf.extend_from_slice(&pcm);
                 if speech {
                     self.state = VadState::Speaking;
+                    self.silence_run = 0;
                 } else {
-                    self.hangover_left = self.hangover_left.saturating_sub(frame.len());
-                    if self.hangover_left == 0 {
+                    // Breaths and short pauses stay in the same utterance. Only long silence ends it.
+                    self.silence_run += frame.len();
+                    if self.silence_run >= UTTERANCE_END {
                         self.end_utterance();
                         self.state = VadState::Silence;
+                        self.silence_run = 0;
                     }
                 }
             }
@@ -426,20 +577,20 @@ impl Pipeline {
     // Starts a new utterance window with the pre-roll already captured.
     fn start_utterance(&mut self) {
         // Unix milliseconds keep ids unique across sessions, so the UI never merges two utterances.
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        self.utterance = now_ms.max(self.utterance + 1);
+        self.utterance = unix_ms().max(self.utterance + 1);
         self.buf = std::mem::take(&mut self.preroll);
+        self.silence_run = 0;
         self.last_tick = Instant::now();
     }
 
-    // Flushes the remaining words of the current utterance and clears it.
+    // Flushes the utterance after prolonged silence. The last PREROLL samples of it become the
+    // lead-in for the next utterance, so a new phrase does not start cold.
     fn end_utterance(&mut self) {
         if !self.buf.is_empty() {
             self.send_job(true);
         }
+        let keep = self.buf.len().saturating_sub(PREROLL);
+        self.preroll = self.buf[keep..].to_vec();
         self.buf.clear();
     }
 
@@ -450,9 +601,10 @@ impl Pipeline {
         self.utterance += 1;
     }
 
-    // Sends a 2 s tick while speech is active. Skipped while the previous decode is still running.
+    // Sends a 2 s tick while speech is active. Ticks pause after PAUSE_HANG of silence.
+    // Skipped while the previous decode is still running.
     fn maybe_tick(&mut self) {
-        if self.state == VadState::Silence || self.buf.is_empty() {
+        if self.state == VadState::Silence || self.buf.is_empty() || self.silence_run >= PAUSE_HANG {
             return;
         }
         if self.last_tick.elapsed() < TICK {
@@ -480,6 +632,7 @@ impl Pipeline {
             rms_level: self.rms,
             vad_state: self.state,
             xruns: self.xruns,
+            speech_end_ms: self.last_speech_ms,
         };
         self.last_tick = Instant::now();
         self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -493,6 +646,7 @@ fn decoder_thread(
     jobs: Receiver<Job>,
     in_flight: Arc<AtomicUsize>,
     wav: PathBuf,
+    debug: DebugSink,
 ) {
     let mut agreement = Agreement::new();
     let mut current_utterance = u64::MAX;
@@ -504,11 +658,37 @@ fn decoder_thread(
         }
         let window_sec = job.samples.len() as f32 / TARGET_RATE as f32;
 
-        let outcome = write_wav16(&wav, &job.samples).and_then(|()| {
-            let started = Instant::now();
-            let result = crate::run_whistle(&wav, language.as_deref(), Some(LIVE_THREADS))?;
-            Ok((started.elapsed().as_millis() as u64, result))
-        });
+        // The window is written once, to the file cactus.exe reads. With debug audio on, that file
+        // is a timestamped copy in the debug folder and stays on disk. With it off, the reused
+        // temp file is used and removed when the session ends. Either way there are no extra writes.
+        let debug_on = debug.enabled.load(Ordering::SeqCst);
+        let (target, debug_wav) = if debug_on {
+            let name = format!(
+                "dictation_{}_utt{}_tick{:03}.wav",
+                file_stamp(unix_ms()),
+                job.utterance,
+                job.tick
+            );
+            let path = debug.dir.join(name);
+            let shown = path.display().to_string();
+            (path, shown)
+        } else {
+            (wav.clone(), String::new())
+        };
+
+        let prepared = if debug_on {
+            std::fs::create_dir_all(&debug.dir)
+                .map_err(|e| format!("Cannot create the debug audio folder: {e}"))
+        } else {
+            Ok(())
+        };
+        let outcome = prepared
+            .and_then(|()| write_wav16(&target, &job.samples))
+            .and_then(|()| {
+                let started = Instant::now();
+                let result = crate::run_whistle(&target, language.as_deref(), Some(LIVE_THREADS))?;
+                Ok((started.elapsed().as_millis() as u64, result))
+            });
 
         match outcome {
             Err(e) => {
@@ -524,6 +704,7 @@ fn decoder_thread(
                     vad_state: job.vad_state,
                     window_sec,
                     xruns: job.xruns,
+                    speech_end_ms: job.speech_end_ms,
                     process_ms,
                     queued_ticks: job.queued_ticks,
                     ttft_ms: result.ttft_ms,
@@ -536,6 +717,7 @@ fn decoder_thread(
                     final_flush: job.final_flush,
                     confirmed_text: agreement.confirmed_text(),
                     tentative_text: step.tentative.join(" "),
+                    debug_wav,
                 };
                 let _ = app.emit("live-tick", event);
             }
@@ -544,6 +726,35 @@ fn decoder_thread(
     }
 
     let _ = std::fs::remove_file(&wav);
+}
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+// UTC timestamp for file names: YYYYMMDD_HHMMSS_mmm. Uses the civil-from-days calendar algorithm,
+// so no date crate is needed.
+fn file_stamp(unix_ms: u64) -> String {
+    let ms = unix_ms % 1000;
+    let secs = (unix_ms / 1000) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+
+    format!("{y:04}{m:02}{d:02}_{h:02}{mi:02}{s:02}_{ms:03}")
 }
 
 // Writes 16 kHz mono 16-bit PCM with a canonical 44-byte header.

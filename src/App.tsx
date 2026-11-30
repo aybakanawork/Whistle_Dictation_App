@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -23,6 +23,12 @@ type TranscriptResult = {
   stderr: string;
 };
 
+// Returned by live_debug_config. `dir` is where debug WAVs are saved.
+type DebugConfig = {
+  enabled: boolean;
+  dir: string;
+};
+
 // Returned by live_start.
 type LiveInfo = {
   device: string;
@@ -30,6 +36,7 @@ type LiveInfo = {
   channels: number;
   sample_format: string;
   sample_rate: number;
+  buffer: string;
 };
 
 // Payload of the live-tick event: one 2 s decode, split across the three stages.
@@ -41,7 +48,9 @@ type TickEvent = {
   vad_state: VadState;
   window_sec: number;
   xruns: number;
+  speech_end_ms: number;
   process_ms: number;
+  debug_wav: string;
   queued_ticks: number;
   ttft_ms: number;
   decode_tps: number;
@@ -61,6 +70,9 @@ type Segment = {
   confirmed: string;
   tentative: string;
   raw: string;
+  start: number; // unix ms when speech started (live) or when the run finished
+  speechEnd: number; // unix ms of the last speech frame, from the latest tick
+  session: number; // increments on each Start, so a new session begins a new paragraph
 };
 
 const LANGUAGES = [
@@ -104,6 +116,14 @@ const DESTINATIONS: { value: Destination; label: string }[] = [
 
 const MAX_SEGMENTS = 20;
 const MAX_TICKS = 50;
+// Only a pause longer than this starts a new paragraph. Shorter pauses join with a space.
+const PARAGRAPH_GAP_MS = 3000;
+
+// Decides what sits between two segments: a space, or a paragraph break for a long pause or a new session.
+function joinBreak(prev: Segment, next: Segment): "space" | "paragraph" {
+  if (prev.session !== next.session) return "paragraph";
+  return next.start - prev.speechEnd > PARAGRAPH_GAP_MS ? "paragraph" : "space";
+}
 
 function StatusChip({ status }: { status: Status }) {
   return (
@@ -163,6 +183,7 @@ function App() {
   const [vad, setVad] = useState<VadState>("silence");
   const [ticks, setTicks] = useState<TickEvent[]>([]);
   const [segments, setSegments] = useState<Segment[]>([]);
+  const sessionRef = useRef(0);
 
   // File and fixture runs.
   const [busy, setBusy] = useState<"fixture" | "file" | null>(null);
@@ -170,13 +191,15 @@ function App() {
   const [audioPath, setAudioPath] = useState("");
 
   const [error, setError] = useState("");
-  const [warning, setWarning] = useState("");
+  const [xruns, setXruns] = useState(0);
+  const [debugAudio, setDebugAudio] = useState<DebugConfig | null>(null);
   const [pill, setPill] = useState({ x: 0, y: 0 });
   const [dragOrigin, setDragOrigin] = useState<{ sx: number; sy: number; ox: number; oy: number } | null>(
     null,
   );
 
   const latest = ticks.length > 0 ? ticks[ticks.length - 1] : null;
+  const lastDebugWav = [...ticks].reverse().find((t) => t.debug_wav !== "")?.debug_wav ?? "";
   const status: Status = error
     ? "Error"
     : busy
@@ -198,13 +221,16 @@ function App() {
         const t = e.payload;
         setTicks((prev) => [...prev.slice(-(MAX_TICKS - 1)), t]);
         setSegments((prev) => {
+          const idx = prev.findIndex((s) => s.id === t.utterance);
           const seg: Segment = {
             id: t.utterance,
             confirmed: t.confirmed_text,
             tentative: t.tentative_text,
             raw: t.raw_text,
+            start: t.utterance,
+            speechEnd: t.speech_end_ms,
+            session: idx === -1 ? sessionRef.current : prev[idx].session,
           };
-          const idx = prev.findIndex((s) => s.id === t.utterance);
           if (idx === -1) return [...prev, seg].slice(-MAX_SEGMENTS);
           const next = [...prev];
           next[idx] = seg;
@@ -220,12 +246,28 @@ function App() {
         if (!e.payload.running) setVad("silence");
       }),
       listen<string>("live-error", (e) => setError(e.payload)),
-      listen<string>("live-warning", (e) => setWarning(e.payload)),
+      listen<{ total: number }>("live-xrun", (e) => setXruns(e.payload.total)),
     ]);
     return () => {
       unlisten.then((fns) => fns.forEach((f) => f()));
     };
   }, []);
+
+  // Reads the debug recording setting and folder once, at startup.
+  useEffect(() => {
+    invoke<DebugConfig>("live_debug_config")
+      .then(setDebugAudio)
+      .catch((err) => setError(errorText(err)));
+  }, []);
+
+  async function setDebugEnabled(enabled: boolean) {
+    try {
+      await invoke("live_set_debug_audio", { enabled });
+      setDebugAudio((prev) => (prev ? { ...prev, enabled } : prev));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   // Alt+Space toggles live dictation. Alt+Shift+D switches Full and Floating.
   useEffect(() => {
@@ -253,7 +295,8 @@ function App() {
       return;
     }
     if (busy) return;
-    setWarning("");
+    setXruns(0);
+    sessionRef.current += 1;
     try {
       const info = await invoke<LiveInfo>("live_start", {
         language: language === "auto" ? null : language,
@@ -271,7 +314,18 @@ function App() {
     try {
       const r = await request();
       setResult(r);
-      setSegments([{ id: Date.now(), confirmed: r.text, tentative: "", raw: r.text }]);
+      const now = Date.now();
+      setSegments([
+        {
+          id: now,
+          confirmed: r.text,
+          tentative: "",
+          raw: r.text,
+          start: now,
+          speechEnd: now,
+          session: sessionRef.current,
+        },
+      ]);
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -461,9 +515,9 @@ function App() {
               {error}
             </p>
           )}
-          {warning && !error && (
+          {xruns > 0 && !error && (
             <p className="notice" role="status">
-              {warning}
+              Audio buffer glitches: {xruns}. Dictation continues. Only fatal errors stop it.
             </p>
           )}
 
@@ -471,21 +525,35 @@ function App() {
             {segments.length === 0 ? (
               <p className="placeholder">{placeholder}</p>
             ) : (
-              segments.map((seg) => (
-                <p key={seg.id} className="segment">
-                  {textView === "raw" ? (
-                    seg.raw
-                  ) : (
-                    <>
-                      {seg.confirmed}{" "}
-                      {showDrafts && seg.tentative && <span className="draft">{seg.tentative}</span>}
-                    </>
-                  )}
-                  {live && seg === segments[segments.length - 1] && (
-                    <span className="caret" aria-hidden="true" />
-                  )}
-                </p>
-              ))
+              <p className="transcript">
+                {segments.map((seg, i) => (
+                  <Fragment key={seg.id}>
+                    {i > 0 &&
+                      (joinBreak(segments[i - 1], seg) === "paragraph" ? (
+                        <>
+                          <br />
+                          <br />
+                        </>
+                      ) : (
+                        " "
+                      ))}
+                    {textView === "raw" ? (
+                      seg.raw
+                    ) : (
+                      <>
+                        {seg.confirmed}
+                        {showDrafts && seg.tentative && (
+                          <>
+                            {seg.confirmed ? " " : ""}
+                            <span className="draft">{seg.tentative}</span>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </Fragment>
+                ))}
+                {live && <span className="caret" aria-hidden="true" />}
+              </p>
             )}
           </div>
 
@@ -501,6 +569,9 @@ function App() {
             </span>
             <span>
               Decode <strong>{latest ? `${latest.decode_tps.toFixed(1)} tok/s` : "-"}</strong>
+            </span>
+            <span>
+              Buffer <strong>{liveInfo ? liveInfo.buffer : "-"}</strong>
             </span>
             <span>
               Language <strong>{langLabel}</strong>
@@ -562,6 +633,7 @@ function App() {
                   <dd>vad_state {latest ? latest.vad_state : "-"}</dd>
                   <dd>window_sec {latest ? latest.window_sec.toFixed(2) : "-"}</dd>
                   <dd>xruns {latest ? latest.xruns : "-"}</dd>
+                  <dd className="wrap">debug_wav {lastDebugWav || "-"}</dd>
                 </dl>
                 <dl>
                   <dt>Runner / model</dt>
@@ -727,6 +799,24 @@ function App() {
               </select>
               <p className="muted">Routing is a preview. Text stays in this window for now.</p>
             </div>
+            <div className="group row-between">
+              <div>
+                <div className="label" id="debug-label">
+                  Save debug audio
+                </div>
+                <div className="muted">Each decode window as a WAV, for mic checks.</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                className="switch"
+                aria-checked={debugAudio?.enabled ?? false}
+                aria-labelledby="debug-label"
+                disabled={debugAudio === null}
+                onClick={() => void setDebugEnabled(!(debugAudio?.enabled ?? false))}
+              />
+            </div>
+            {debugAudio && <p className="muted wrap">Folder: {debugAudio.dir}</p>}
           </aside>
         )}
       </div>

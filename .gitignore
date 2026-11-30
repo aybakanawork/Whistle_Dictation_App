@@ -28,3 +28,8 @@ src-tauri/vendor/
 
 # Local Cactus bundle (duplicate of vendor binaries, model weights, and wasm)
 whistle/
+
+# Debug audio recordings. The app saves them under the app data folder, not the repo.
+# These patterns stop them from being committed if they are ever written here.
+debug_audio/
+src-tauri/debug_audio/

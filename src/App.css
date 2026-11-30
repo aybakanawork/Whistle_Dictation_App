@@ -646,8 +646,8 @@ kbd {
   font-style: italic;
 }
 
-.segment {
-  margin: 0 0 14px;
+.transcript {
+  margin: 0;
   font-size: 22px;
   line-height: 1.6;
 }
@@ -753,4 +753,9 @@ kbd {
   border: 1px solid var(--warn);
   color: var(--warn);
   font-size: 13px;
+}
+
+.wrap {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }

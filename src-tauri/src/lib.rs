@@ -200,12 +200,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(live::LiveState::default())
+        .manage(live::LiveState::new())
         .invoke_handler(tauri::generate_handler![
             transcribe_fixture,
             transcribe_audio_file,
             live::live_start,
-            live::live_stop
+            live::live_stop,
+            live::live_debug_config,
+            live::live_set_debug_audio
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
