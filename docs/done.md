@@ -34,3 +34,18 @@
 - Decision: parse in Rust, not in the frontend. The typed struct makes a malformed runner output fail loudly, and the UI only handles one shape.
 - Verified: `npm run build` exit 0. `cargo build` (GNU toolchain) exit 0.
 - Not verified: clicking the button in the running app. The live path differs from the direct runner call only in the JSON parse, which uses standard serde derives on the same fields.
+
+## Slice 1.5: calm dictation UI mockup wired to the Whistle fixture
+
+- Inspected first. `reference/App.jsx` uses Tailwind classes and `lucide-react` icons. Neither is installed in this repo, and the no-new-dependencies rule applies. So the design is rebuilt in plain CSS with `--` design tokens in `src/App.css`, and icons are dropped. Tokens drive light and dark via `data-theme` on `.app`.
+- `src/App.tsx` implements three view modes:
+  - Full: top bar (title, status chip, mode switcher, theme toggle, settings toggle), transcript canvas with confirmed and draft words, timeline bar, telemetry strip, action bar, collapsible settings, and a `<details>` diagnostics drawer.
+  - Floating: in-app draggable pill with status, VAD, snippet, Start/Pause, Test, Expand, and Hide. Drag works with the pointer, and arrow keys nudge it. This is a preview, not an OS always-on-top window.
+  - Hidden: a card that shows the shortcut hint and restore buttons. There is no system tray yet.
+- `Test Whistle Fixture` still calls `invoke("transcribe_fixture")` unchanged. Its parsed `text`, `language`, `ttft_ms`, `decode_tps`, `raw`, and `stderr` are preserved. Confirmed words populate the canvas, and TTFT and decode show in telemetry.
+- Dictation Start/Stop is a local simulation. It uses a fixed sample sentence, drafts that confirm, and a simulated VAD and level meter. Delay and stability are estimates from the speed slider and are labeled `(sim)`.
+- Settings: model (tiny, base, whistle; whistle default and labeled with its 7 languages; tiny and base are marked preview only), speed vs accuracy, language, draft toggle, and text destination. Destination and language only change local state; routing is not implemented.
+- Keyboard: Alt+Space toggles dictation, Alt+Shift+D toggles Full and Floating. These work only while the window has focus.
+- Decision: the reference's `large` model is left out, since the request named tiny, base, and whistle.
+- Verified: `npm run build` exit 0 (strict `tsc`, then Vite). No Rust changes in this slice.
+- Not verified: a visual check in the running app, the keyboard shortcuts, the drag interaction, and WCAG contrast. Those need manual testing.
