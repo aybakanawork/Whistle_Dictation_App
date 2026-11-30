@@ -144,3 +144,16 @@
   - Timestamps are UTC.
 - Verification: `cargo +stable-x86_64-pc-windows-gnu build` exit 0 (only the pre-existing manifest warning). `npm run build` exit 0. The UTC name calculation was checked by hand for the Unix epoch (1970-01-01).
 - Not verified: a live session that writes files and plays back correctly.
+
+## Type dictation into any app (SendInput) with a global hotkey
+
+- Added `src-tauri/src/typing.rs`. It declares `SendInput` for user32 directly, so there's no new crate. Each character is a Unicode key event (`KEYEVENTF_UNICODE`), so the clipboard is not used and any layout works. Newlines are sent as Enter. A compile-time check pins the INPUT struct to 40 bytes, the 64-bit layout.
+- Before typing, `type_text` releases Ctrl, Shift, Alt, and Win. The hotkey's modifiers would otherwise turn letters into shortcuts in the target app.
+- What gets typed: only confirmed words, from the decoder after LocalAgreement-2. Tentative words are never typed, since they can change and typed text can't be reliably deleted. Chunks after the first start with a space.
+- Focus rule: nothing is typed while this app's main window has focus. Otherwise a typed Space could click a button in this UI. Confirmed text produced during that time is kept in the panel only, not typed. The status line shows "paused: this window has focus".
+- Global hotkey: `CommandOrControl+Shift+Space` (`HOTKEY` in `lib.rs`), via `tauri-plugin-global-shortcut` 2.4.1, pinned exactly. It acts on key press only. It starts or stops dictation without showing or focusing this window, so the target app keeps the keyboard.
+- Settings: the "Text destination" control is now "Type into the focused app" (default) or "This panel only". It calls `live_set_inject`, which sets an `AtomicBool` read on every tick. The panel-only option drops the clipboard entry, since clipboard output isn't built.
+- Failure handling: if Windows rejects the key events (for example, the focused app is elevated), the UI shows a "Typing failed" notice. Dictation continues.
+- Verification: `cargo +stable-x86_64-pc-windows-gnu build` exit 0 on the final Rust code, with only the existing manifest warning.
+- Not verified: the TypeScript build for the final frontend edits (the terminal stopped returning output). Typing into a real app, the hotkey, and the focus rule still need a manual test. Notepad is a good first target.
+- Known gaps: no undo of typed text. Apps running as administrator won't accept input from this app. Password fields may accept typed text, depending on the app.

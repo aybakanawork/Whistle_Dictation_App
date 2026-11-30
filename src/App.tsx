@@ -8,7 +8,8 @@ import "./App.css";
 type Theme = "light" | "dark";
 type ViewMode = "full" | "floating" | "hidden";
 type Model = "tiny" | "base" | "whistle";
-type Destination = "window" | "clipboard" | "active_app";
+// "active_app" types confirmed text into the focused window. "window" keeps it in this panel only.
+type Destination = "window" | "active_app";
 type VadState = "silence" | "speaking" | "hangover";
 type Status = "Ready" | "Listening" | "Speaking" | "VAD Silence" | "Transcribing" | "Error";
 type TextView = "stabilized" | "raw";
@@ -109,9 +110,8 @@ const TEXT_VIEW_OPTIONS: { value: TextView; label: string }[] = [
 ];
 
 const DESTINATIONS: { value: Destination; label: string }[] = [
-  { value: "window", label: "This window" },
-  { value: "clipboard", label: "System clipboard" },
-  { value: "active_app", label: "Active application" },
+  { value: "active_app", label: "Type into the focused app" },
+  { value: "window", label: "This panel only" },
 ];
 
 const MAX_SEGMENTS = 20;
@@ -173,7 +173,9 @@ function App() {
   const [model, setModel] = useState<Model>("whistle");
   const [language, setLanguage] = useState("auto");
   const [showDrafts, setShowDrafts] = useState(true);
-  const [destination, setDestination] = useState<Destination>("window");
+  const [destination, setDestination] = useState<Destination>("active_app");
+  // Result of the last typing attempt: "typed", "skipped: ...", or "failed: ...".
+  const [typingStatus, setTypingStatus] = useState("");
   const [textView, setTextView] = useState<TextView>("stabilized");
 
   // Live dictation state, driven by backend events.
@@ -247,6 +249,7 @@ function App() {
       }),
       listen<string>("live-error", (e) => setError(e.payload)),
       listen<{ total: number }>("live-xrun", (e) => setXruns(e.payload.total)),
+      listen<string>("live-typing", (e) => setTypingStatus(e.payload)),
     ]);
     return () => {
       unlisten.then((fns) => fns.forEach((f) => f()));
@@ -258,7 +261,19 @@ function App() {
     invoke<DebugConfig>("live_debug_config")
       .then(setDebugAudio)
       .catch((err) => setError(errorText(err)));
+    invoke<boolean>("live_inject_config")
+      .then((on) => setDestination(on ? "active_app" : "window"))
+      .catch((err) => setError(errorText(err)));
   }, []);
+
+  async function chooseDestination(value: Destination) {
+    try {
+      await invoke("live_set_inject", { enabled: value === "active_app" });
+      setDestination(value);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   async function setDebugEnabled(enabled: boolean) {
     try {
@@ -504,7 +519,14 @@ function App() {
       <div className={settingsOpen ? "workspace" : "workspace no-settings"}>
         <main className="main-col">
           <div className="canvas-head">
-            <span>Live transcript | {langLabel}</span>
+            <span>
+              Live transcript | {langLabel}
+              {live &&
+                destination === "active_app" &&
+                (typingStatus.startsWith("skipped")
+                  ? " | paused: this window has focus"
+                  : " | typing into the focused app")}
+            </span>
             <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={live || busy !== null}>
               Clear
             </button>
@@ -513,6 +535,11 @@ function App() {
           {error && (
             <p className="error" role="alert">
               {error}
+            </p>
+          )}
+          {typingStatus.startsWith("failed") && !error && (
+            <p className="notice" role="status">
+              Typing failed: {typingStatus.slice("failed: ".length)}
             </p>
           )}
           {xruns > 0 && !error && (
@@ -611,7 +638,7 @@ function App() {
               {live ? `VAD: ${vad}` : "VAD: off"}
             </span>
             <span className="hint">
-              <kbd>Alt</kbd> + <kbd>Space</kbd> start or stop
+              <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> start or stop, from any app
             </span>
           </div>
 
@@ -789,7 +816,7 @@ function App() {
               <select
                 id="dest"
                 value={destination}
-                onChange={(e) => setDestination(e.target.value as Destination)}
+                onChange={(e) => void chooseDestination(e.target.value as Destination)}
               >
                 {DESTINATIONS.map((d) => (
                   <option key={d.value} value={d.value}>
@@ -797,7 +824,10 @@ function App() {
                   </option>
                 ))}
               </select>
-              <p className="muted">Routing is a preview. Text stays in this window for now.</p>
+              <p className="muted">
+                Confirmed words are typed into the focused app. Nothing is typed while this window
+                has focus, so click into the target app first.
+              </p>
             </div>
             <div className="group row-between">
               <div>

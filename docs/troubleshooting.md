@@ -119,3 +119,20 @@
 - Signature: `%APPDATA%\com.whistle.dictation\debug_audio\` grows quickly. Each file is a whole decode window (up to 30 s, about 960 KB), and one is saved on every 2 s tick.
 - Status: no pruning yet. Turn off "Save debug audio" in Settings, or set `DEBUG_AUDIO_DEFAULT` to `false`, when you're not testing.
 - If you need pruning: delete the oldest files after a size or count limit, in `decoder_thread`, before writing.
+
+## Typed text doesn't appear, or Typing failed notice
+
+- Signature: "Typing failed: Windows accepted N of M key events. The focused app may be running with higher privileges."
+- Cause: Windows (UIPI) blocks SendInput into a window of higher integrity, such as an elevated app. Run this app elevated, or dictate into a normal-privilege app.
+
+## Keystrokes come out as shortcuts (for example, Ctrl+letters) in the target app
+
+- Cause: a modifier was still held. `type_text` sends key-up events for Ctrl, Shift, Alt, and Win first. If it still happens, check that the target app is receiving `VK_PACKET` input and not a different key sequence.
+
+## Clicking in this app makes the Space key press a button
+
+- Cause: typing into this app's own window. The focus rule (`own_window_focused`) skips typing whenever the main window is focused. If the window is focused under a different label, update the label in `own_window_focused`.
+
+## Global hotkey does nothing, or the app fails to start with "HOTKEY is not a valid shortcut"
+
+- The shortcut string is in `HOTKEY` (`lib.rs`), in the form `CommandOrControl+Shift+Space`. If another app already owns the combination, Windows won't deliver it. Change `HOTKEY` and rebuild.

@@ -1,0 +1,15 @@
+
+> whistle-dictation-app@0.1.0 build
+> tsc && vite build
+
+[36mvite v8.4.0 [32mbuilding client environment for production...[36m[39m
+transforming...
+??? 20 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.48 kB ??? gzip:  0.31 kB
+dist/assets/index-BgTseeIt.css    9.55 kB ??? gzip:  2.74 kB
+dist/assets/index-DkGl5R4a.js   237.63 kB ??? gzip: 73.98 kB
+
+[32m??? built in 133ms[39m
+exit=0

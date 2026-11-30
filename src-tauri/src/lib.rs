@@ -1,5 +1,9 @@
 mod agreement;
 mod live;
+mod typing;
+
+// Starts or stops live dictation from any app. Change this to use another shortcut.
+const HOTKEY: &str = "CommandOrControl+Shift+Space";
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -200,6 +204,18 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_shortcut(HOTKEY)
+                .expect("HOTKEY is not a valid shortcut")
+                .with_handler(|app, _shortcut, event| {
+                    // Act on the key press only, not the release.
+                    if matches!(event.state, tauri_plugin_global_shortcut::ShortcutState::Pressed) {
+                        live::toggle_from_hotkey(app.clone());
+                    }
+                })
+                .build(),
+        )
         .manage(live::LiveState::new())
         .invoke_handler(tauri::generate_handler![
             transcribe_fixture,
@@ -207,7 +223,9 @@ pub fn run() {
             live::live_start,
             live::live_stop,
             live::live_debug_config,
-            live::live_set_debug_audio
+            live::live_set_debug_audio,
+            live::live_inject_config,
+            live::live_set_inject
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

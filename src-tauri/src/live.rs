@@ -30,6 +30,8 @@ const TICK: Duration = Duration::from_secs(2);
 // Debug recordings: each decode window is saved as the exact WAV that cactus.exe reads.
 // The toggle is in the UI. This sets its value at app start. Change it here to default to off.
 const DEBUG_AUDIO_DEFAULT: bool = true;
+// Type confirmed text into the focused app. The UI toggle changes this at runtime.
+const INJECT_DEFAULT: bool = true;
 // Folder under the app data directory (e.g. %APPDATA%\com.whistle.dictation\debug_audio).
 const DEBUG_DIR_NAME: &str = "debug_audio";
 // ponytail: forced cut at 30 s so one decode stays bounded. Upgrade: sentence-boundary cuts.
@@ -132,6 +134,7 @@ pub struct LiveState {
     tx: Mutex<Option<Sender<Event>>>,
     running: Arc<AtomicBool>,
     debug_audio: Arc<AtomicBool>,
+    inject: Arc<AtomicBool>,
 }
 
 impl LiveState {
@@ -140,6 +143,7 @@ impl LiveState {
             tx: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
+            inject: Arc::new(AtomicBool::new(INJECT_DEFAULT)),
         }
     }
 }
@@ -191,13 +195,49 @@ pub async fn live_start(app: AppHandle, language: Option<String>) -> Result<Live
 
 #[tauri::command]
 pub fn live_stop(app: AppHandle) -> Result<(), String> {
+    request_stop(&app);
+    Ok(())
+}
+
+// Asks the running session to stop. The pipeline flushes the last utterance, then exits.
+fn request_stop(app: &AppHandle) {
     let state = app.state::<LiveState>();
-    let tx = state.tx.lock().map_err(|_| "Live state is unavailable.".to_string())?.take();
+    let tx = state.tx.lock().ok().and_then(|mut slot| slot.take());
     if let Some(tx) = tx {
-        // The pipeline flushes the last utterance, then exits.
         let _ = tx.send(Event::Stop);
     }
-    Ok(())
+}
+
+/// Global hotkey handler. Starts or stops dictation without moving focus to this window,
+/// so the app you are typing into keeps the keyboard.
+pub fn toggle_from_hotkey(app: AppHandle) {
+    if app.state::<LiveState>().running.load(Ordering::SeqCst) {
+        request_stop(&app);
+    } else {
+        thread::spawn(move || {
+            if let Err(e) = start(app.clone(), None) {
+                let _ = app.emit("live-error", e);
+            }
+        });
+    }
+}
+
+#[tauri::command]
+pub fn live_inject_config(app: AppHandle) -> bool {
+    app.state::<LiveState>().inject.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn live_set_inject(app: AppHandle, enabled: bool) {
+    app.state::<LiveState>().inject.store(enabled, Ordering::SeqCst);
+}
+
+// True while this app's main window has keyboard focus. Typing is skipped then,
+// so a Space never clicks a button in this UI.
+fn own_window_focused(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(false)
 }
 
 fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
@@ -214,10 +254,13 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let (tx, rx) = mpsc::channel::<Event>();
     let (ready_tx, ready_rx) = mpsc::channel::<Result<LiveInfo, String>>();
     let running = state.running.clone();
+    let inject = state.inject.clone();
     let thread_app = app.clone();
     let thread_tx = tx.clone();
     thread::spawn(move || {
-        pipeline_thread(thread_app, language, thread_tx, rx, ready_tx, running, debug)
+        pipeline_thread(
+            thread_app, language, thread_tx, rx, ready_tx, running, debug, inject,
+        )
     });
 
     match ready_rx.recv() {
@@ -247,6 +290,7 @@ fn pipeline_thread(
     ready: Sender<Result<LiveInfo, String>>,
     running: Arc<AtomicBool>,
     debug: DebugSink,
+    inject: Arc<AtomicBool>,
 ) {
     // The stream is built and kept on this thread, so it never moves between threads.
     let capture = match setup_capture(tx) {
@@ -270,7 +314,7 @@ fn pipeline_thread(
     {
         let app = app.clone();
         let in_flight = in_flight.clone();
-        thread::spawn(move || decoder_thread(app, language, job_rx, in_flight, wav, debug));
+        thread::spawn(move || decoder_thread(app, language, job_rx, in_flight, wav, debug, inject));
     }
 
     let mut pipe = Pipeline::new(app.clone(), job_tx, in_flight);
@@ -647,9 +691,12 @@ fn decoder_thread(
     in_flight: Arc<AtomicUsize>,
     wav: PathBuf,
     debug: DebugSink,
+    inject: Arc<AtomicBool>,
 ) {
     let mut agreement = Agreement::new();
     let mut current_utterance = u64::MAX;
+    // True once any text has been typed this session. Later chunks then start with a space.
+    let mut typed_any = false;
 
     while let Ok(job) = jobs.recv() {
         if job.utterance != current_utterance {
@@ -696,6 +743,8 @@ fn decoder_thread(
             }
             Ok((process_ms, result)) => {
                 let step = agreement.update(&result.text, job.final_flush);
+                // Only confirmed words are typed. Tentative words may still change.
+                let new_text = step.new_confirmed.join(" ");
                 let event = TickEvent {
                     tick: job.tick,
                     utterance: job.utterance,
@@ -720,6 +769,28 @@ fn decoder_thread(
                     debug_wav,
                 };
                 let _ = app.emit("live-tick", event);
+
+                if inject.load(Ordering::SeqCst) && !new_text.is_empty() {
+                    if own_window_focused(&app) {
+                        // This app has focus, so the text stays in the transcript panel only.
+                        let _ = app.emit("live-typing", "skipped: this app has focus");
+                    } else {
+                        let text = if typed_any {
+                            format!(" {new_text}")
+                        } else {
+                            new_text
+                        };
+                        match crate::typing::type_text(&text) {
+                            Ok(()) => {
+                                typed_any = true;
+                                let _ = app.emit("live-typing", "typed");
+                            }
+                            Err(e) => {
+                                let _ = app.emit("live-typing", format!("failed: {e}"));
+                            }
+                        }
+                    }
+                }
             }
         }
         in_flight.fetch_sub(1, Ordering::SeqCst);
