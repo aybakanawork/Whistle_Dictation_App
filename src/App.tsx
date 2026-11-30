@@ -4,6 +4,7 @@ import type {
   PointerEvent as ReactPointerEvent,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 
 type Theme = "light" | "dark";
@@ -12,8 +13,8 @@ type Model = "tiny" | "base" | "whistle";
 type Destination = "window" | "clipboard" | "active_app";
 type Status = "Ready" | "Transcribing" | "VAD Silence" | "Error";
 
-// Shape returned by the transcribe_fixture Rust command.
-type Transcript = {
+// Shape returned by the transcribe_fixture and transcribe_audio_file Rust commands.
+type TranscriptResult = {
   text: string;
   language: string;
   ttft_ms: number;
@@ -39,6 +40,7 @@ type Sim = {
 };
 
 const LANGUAGES = [
+  { code: "auto", name: "Auto-detect" },
   { code: "en", name: "English" },
   { code: "de", name: "German" },
   { code: "fr", name: "French" },
@@ -153,7 +155,8 @@ function App() {
   const [mode, setMode] = useState<ViewMode>("full");
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [model, setModel] = useState<Model>("whistle");
-  const [language, setLanguage] = useState("en");
+  const [language, setLanguage] = useState("auto");
+  const [audioPath, setAudioPath] = useState("");
   const [speed, setSpeed] = useState(65);
   const [showDrafts, setShowDrafts] = useState(true);
   const [destination, setDestination] = useState<Destination>("window");
@@ -163,8 +166,9 @@ function App() {
   const [level, setLevel] = useState(0);
   const [sim, setSim] = useState<Sim>({ words: [], cursor: 0, nextId: 0, tick: 0, silent: false });
 
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<Transcript | null>(null);
+  const [running, setRunning] = useState<"fixture" | "file" | null>(null);
+  const busy = running !== null;
+  const [result, setResult] = useState<TranscriptResult | null>(null);
   const [error, setError] = useState("");
 
   const [pill, setPill] = useState({ x: 0, y: 0 });
@@ -255,13 +259,16 @@ function App() {
     setSim((prev) => ({ ...prev, words: [], cursor: 0, tick: 0, silent: false }));
   }
 
-  // The only real backend call: runs cactus.exe + whistle.cact on the fixture clip.
-  async function testFixture() {
-    setBusy(true);
+  // Shared by every real transcription. On failure, the previous transcript and result stay on screen.
+  async function runTranscription(
+    source: "fixture" | "file",
+    request: () => Promise<TranscriptResult>,
+  ) {
+    setRunning(source);
     setError("");
     setListening(false);
     try {
-      const r = await invoke<Transcript>("transcribe_fixture");
+      const r = await request();
       setResult(r);
       setSim((prev) => {
         const words = tokenize(r.text, prev.nextId);
@@ -274,12 +281,48 @@ function App() {
         };
       });
     } catch (err) {
-      setResult(null);
       setError(String(err));
     } finally {
-      setBusy(false);
+      setRunning(null);
     }
   }
+
+  function testFixture() {
+    return runTranscription("fixture", () => invoke<TranscriptResult>("transcribe_fixture"));
+  }
+
+  function transcribeFile(path: string) {
+    setAudioPath(path);
+    return runTranscription("file", () =>
+      invoke<TranscriptResult>("transcribe_audio_file", {
+        path,
+        language: language === "auto" ? null : language,
+      }),
+    );
+  }
+
+  // Opens the native picker (WAV by default, with an All files option). Cancelling does nothing.
+  async function pickAudioFile() {
+    let picked: string | null;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          { name: "WAV audio", extensions: ["wav"] },
+          { name: "All files", extensions: ["*"] },
+        ],
+      });
+    } catch (err) {
+      setError(`Could not open the file picker: ${err}`);
+      return;
+    }
+    if (typeof picked === "string") {
+      await transcribeFile(picked);
+    }
+  }
+
+  const audioName = audioPath ? (audioPath.split(/[\\/]/).pop() ?? audioPath) : "";
 
   function startDrag(e: ReactPointerEvent<HTMLDivElement>) {
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -312,9 +355,9 @@ function App() {
   }
 
   const placeholder = busy
-    ? "Transcribing the fixture clip..."
+    ? "Transcribing..."
     : result && result.text === ""
-      ? "No speech recognized in the fixture clip. The transcript is empty."
+      ? "No speech recognized. The transcript is empty."
       : listening
         ? "Listening..."
         : "Press Start dictation, or Test Whistle Fixture to run the real model.";
@@ -473,8 +516,16 @@ function App() {
 
           <div className="actionbar">
             <button type="button" className="btn btn-primary" onClick={testFixture} disabled={busy}>
-              {busy ? "Transcribing..." : "Test Whistle Fixture"}
+              {running === "fixture" ? "Transcribing..." : "Test Whistle Fixture"}
             </button>
+            <button type="button" className="btn" onClick={pickAudioFile} disabled={busy}>
+              {running === "file" ? "Transcribing..." : "Transcribe Audio File..."}
+            </button>
+            {audioName && (
+              <span className="file" title={audioPath}>
+                {audioName}
+              </span>
+            )}
             <button type="button" className="btn" onClick={toggleDictation} disabled={busy}>
               {listening ? "Stop dictation" : "Start dictation"}
             </button>
@@ -573,7 +624,10 @@ function App() {
                   </option>
                 ))}
               </select>
-              <p className="muted">Whistle supports en, de, fr, es, it, nl and pl.</p>
+              <p className="muted">
+                Used for audio files. Auto-detect lets Whistle pick the language. Supported: en, de,
+                fr, es, it, nl and pl.
+              </p>
             </div>
 
             <div className="group row-between">

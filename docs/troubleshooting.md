@@ -33,3 +33,22 @@
 
 - Signature: `{"text":"","language":"","ttft_ms":0.0,"decode_tps":0.0}` with exit 0.
 - Not a failure. The runner did run. A 2-second silent clip has no speech to transcribe. Use a real speech clip to check recognition.
+
+## `cargo test` exits with STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139) after adding tauri-plugin-dialog
+
+- Signature: `process didn't exit successfully: ...whistle_dictation_app_lib-....exe (exit code: 0xc0000139, STATUS_ENTRYPOINT_NOT_FOUND)`. The app binary (`whistle-dictation-app.exe`) runs fine.
+- Likely cause, not confirmed: the dialog plugin enables `rfd`'s `common-controls-v6` feature, which needs Common Controls v6 (`TaskDialogIndirect`). tauri-winres embeds that manifest into the app binary, but not into the lib test harness, so the older comctl32 loads and the import fails at load time.
+- Status: open. Not fixed. The test harness was the only thing that failed; the app works. Options: embed the v6 manifest into the test harness, or accept runnable checks in a separate non-Tauri crate.
+- Note: this also means we currently have no runnable checks for the WAV validator.
+
+## Adding tauri-plugin-dialog moved tauri from 2.13.0 to 2.12.7 in Cargo.lock
+
+- Signature: `Cargo.lock` now pins `tauri` 2.12.7 and adds `tauri-plugin-fs` 2.7.1. Earlier builds used 2.13.0.
+- Cause: `tauri-plugin-dialog` 2.8.4 requires `tauri = ^2.12` and depends on `tauri-plugin-fs`. Cargo re-resolved the graph. I did not find out why it chose 2.12.7 over 2.13.0.
+- Impact: the app builds and runs on 2.12.7. Only `tauri-plugin-fs` is new. Its commands are not exposed, since the capability grants only `dialog:default`.
+- Action if it matters: check `Cargo.lock` diffs when upgrading tauri.
+
+## Security note: `transcribe_audio_file` accepts any path from the frontend
+
+- Any frontend code with `core:default` can call it with any path. The command only transcribes a file that passes the WAV header check. Otherwise it returns an error without running `cactus.exe`.
+- Remaining exposure: the header is read from any path the user account can read. Valid WAV contents are sent back to the UI as text. Acceptable for a local single-user app. Revisit if the app loads remote content.

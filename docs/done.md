@@ -49,3 +49,23 @@
 - Decision: the reference's `large` model is left out, since the request named tiny, base, and whistle.
 - Verified: `npm run build` exit 0 (strict `tsc`, then Vite). No Rust changes in this slice.
 - Not verified: a visual check in the running app, the keyboard shortcuts, the drag interaction, and WCAG contrast. Those need manual testing.
+
+## Slice 2: real audio file picker and WAV validation
+
+- Investigated first. `cactus.exe --help` has no `--language` flag. The option is `--audio-language <code>`, so the command passes that. `--language` would have been rejected.
+- Added `tauri-plugin-dialog` pinned to `=2.8.4` in `src-tauri/Cargo.toml`, and `@tauri-apps/plugin-dialog` pinned to exact `2.8.4` in `package.json` (`npm install --save-exact`). Added `dialog:default` to `src-tauri/capabilities/default.json`. Registered the plugin in `lib.rs`.
+- `src-tauri/src/lib.rs`:
+  - `run_whistle` is the shared runner for both commands: it spawns `cactus.exe`, parses the JSON with `serde_json`, and returns `TranscriptResult`. On Windows it sets `CREATE_NO_WINDOW` so no console flashes.
+  - `read_wav_format` reads only the RIFF header and `fmt ` chunk. It skips odd-sized chunks with the pad byte and decodes WAVE_FORMAT_EXTENSIBLE through its SubFormat GUID.
+  - `validate_whistle_wav` requires PCM, mono, 16000 Hz, 16-bit. Errors use the format from the brief, e.g. `Unsupported WAV format: detected 48000 Hz, 2 ch, 16-bit. Whistle requires 16000 Hz, mono, 16-bit PCM WAV.` Non-PCM adds the format tag.
+  - `transcribe_audio_file(path, language)` validates, then runs. `language` is checked against the 7 Whistle codes before it reaches the process argument list.
+  - `transcribe_fixture` is unchanged in behavior, now sharing `run_whistle`.
+- Deviation from the brief: `transcribe_audio_file` takes no `tauri::AppHandle`, since it was unused. It takes `language: Option<String>` instead.
+- `TranscriptResult` replaces the Rust and TypeScript `Transcript` name.
+- `src/App.tsx`: "Transcribe Audio File..." opens the native picker, filtered to `*.wav` with an All files option. Picking a file shows its name (full path on hover) and runs the transcription. Cancelling does nothing. Language select gained an Auto-detect option (default). Auto omits the language flag.
+- Failures keep the previous transcript, result, and diagnostics. Only the error alert changes.
+- Verification:
+  - `npm run build` exit 0.
+  - `cargo +stable-x86_64-pc-windows-gnu build` exit 0. Linked `whistle-dictation-app.exe`.
+  - User ran the app and confirmed it works.
+- Temporary unit tests for the WAV validator were added, but the test harness crashes at load (see troubleshooting.md). I removed them rather than leave code that can't run. The validator's error messages and the extensible and odd-chunk paths are not covered by a runnable check yet.

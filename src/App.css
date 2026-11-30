@@ -631,3 +631,12 @@ kbd {
     transition: none !important;
   }
 }
+
+.file {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
