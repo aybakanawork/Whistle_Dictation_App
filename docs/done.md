@@ -157,3 +157,25 @@
 - Verification: `cargo +stable-x86_64-pc-windows-gnu build` exit 0 on the final Rust code, with only the existing manifest warning.
 - Not verified: the TypeScript build for the final frontend edits (the terminal stopped returning output). Typing into a real app, the hotkey, and the focus rule still need a manual test. Notepad is a good first target.
 - Known gaps: no undo of typed text. Apps running as administrator won't accept input from this app. Password fields may accept typed text, depending on the app.
+
+## Alt+Space global shortcut, stop dictation on keyboard or mouse input
+
+- Alt+Space is the global toggle (`HOTKEY` in `lib.rs`). It is registered in `setup()` with `on_shortcut`, not with the plugin builder. A registration failure now shows a notice in the UI instead of aborting startup. The shortcut is unregistered on `RunEvent::Exit`.
+- The in-app Alt+Space keydown handler was removed, so the global shortcut is the only trigger and cannot toggle twice.
+- Registration stays in Rust, so the frontend needs no `@tauri-apps/plugin-global-shortcut` package and no global-shortcut capability permissions. The webview never calls plugin commands.
+- Stop on input (`stop_on_input` in `live.rs`): a watcher thread starts with each session and polls `GetAsyncKeyState` every 30 ms. Any key or mouse button press ends the session.
+  - Why polling, not a low-level hook: no hook thread to install and remove, and the watcher exits with the session. Trade-off: up to about 30 ms latency. Presses shorter than the interval are still seen, because the low bit stays set until read.
+  - Ignored: modifier keys alone (`MODIFIER_KEYS` in `typing.rs`), and Space while Alt is held, so the Alt+Space hotkey does not count as input. `VK_PACKET` is ignored, which is how our typed text is sent.
+  - Decision: after an input stop, the final flush still shows in the panel but is not typed. Otherwise up to about 2 s of speech could land in the window the user just clicked. `input_stopped` resets at each start. A stop by Alt+Space still types its final flush.
+- Not built or run, per request. Test: a click and a key press each stop the session. Alt+Space starts without stopping at once. Alt+Space stop still types its last words. Typed text does not stop the session.
+
+## Punctuation sanitizer for Whistle output
+
+- Added `src-tauri/src/sanitize.rs` with `sanitize_transcript_text(raw, allow_commas)`. It keeps letters, digits, whitespace, `.` and `?`, plus `,` when allowed. Apostrophes (straight and curly) and hyphens stay only between two letters or digits. Everything else becomes a space. So quotes, dashes, brackets, colons, semicolons, `!`, and symbols go.
+- Spacing and marks are tidied after mapping: runs of spaces collapse, no space sits before `.`, `?`, or `,`, repeats collapse (`...` and `..` become `.`), and leading marks are dropped. `…` becomes `.`.
+- Applied once, in `run_whistle` (`lib.rs`). That covers live ticks, the file command, and the fixture. `TranscriptResult.text` is sanitized. The new `runner_text` keeps the trimmed runner output, and the live raw view shows it, so debugging still sees what Whistle returned.
+- Commas are a Settings switch, "Keep commas", default off. It is stored in `LiveState.allow_commas` and resets to off on restart, like the other settings. With commas off, a comma between digits is dropped (`1,000` becomes `1000`). Otherwise it becomes a space.
+- LocalAgreement-2 is unchanged. Its comparison already lowercases and drops non-alphanumerics, and it now receives sanitized tokens, so displayed tokens are clean.
+- Decision: symbols become spaces rather than being deleted, so `hello—world` stays two words. The ponytail note in `sanitize.rs` covers the one known gap (`email@host` reads as two words).
+- Verification: the four sanitizer tests pass, run standalone with `rustc --test` on `sanitize.rs`. That run used no Tauri code and no new installs. The full `cargo build` and `npm run build` were not run in this pass, so the wiring in `lib.rs`, `live.rs`, and `App.tsx` is checked by reading only.
+- Not verified: real Whistle output through the sanitizer, the Settings switch, and the live path.

@@ -13,7 +13,7 @@ const VK_RETURN: u16 = 0x0D;
 
 // Modifier keys are released before typing. Otherwise a held hotkey modifier (Ctrl, Alt, Win)
 // turns the typed characters into shortcuts in the target app.
-const MODIFIER_KEYS: [u16; 11] = [
+pub(crate) const MODIFIER_KEYS: [u16; 11] = [
     0x10, // VK_SHIFT
     0x11, // VK_CONTROL
     0x12, // VK_MENU (Alt)

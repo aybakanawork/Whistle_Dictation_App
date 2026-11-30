@@ -21,11 +21,14 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "=2.8.4"
-tauri-plugin-global-shortcut = "=2.4.1"
 cpal = "=0.18.2"
 rubato = "=0.16.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Desktop only. The shortcut plugin is not built for Android or iOS.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-global-shortcut = "=2.4.1"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

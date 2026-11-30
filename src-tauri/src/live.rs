@@ -17,6 +17,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agreement::Agreement;
+use crate::typing::MODIFIER_KEYS;
 
 const TARGET_RATE: u32 = 16_000;
 const FRAME: usize = 480; // 30 ms at 16 kHz
@@ -32,6 +33,8 @@ const TICK: Duration = Duration::from_secs(2);
 const DEBUG_AUDIO_DEFAULT: bool = true;
 // Type confirmed text into the focused app. The UI toggle changes this at runtime.
 const INJECT_DEFAULT: bool = true;
+// Keep commas in Whistle's text. Off keeps only "." and "?". The UI toggle changes this at runtime.
+const ALLOW_COMMAS_DEFAULT: bool = false;
 // Folder under the app data directory (e.g. %APPDATA%\com.whistle.dictation\debug_audio).
 const DEBUG_DIR_NAME: &str = "debug_audio";
 // ponytail: forced cut at 30 s so one decode stays bounded. Upgrade: sentence-boundary cuts.
@@ -135,6 +138,9 @@ pub struct LiveState {
     running: Arc<AtomicBool>,
     debug_audio: Arc<AtomicBool>,
     inject: Arc<AtomicBool>,
+    // Set when a key or mouse press ended the session. Stops typing for the final flush.
+    input_stopped: AtomicBool,
+    pub(crate) allow_commas: AtomicBool,
 }
 
 impl LiveState {
@@ -144,6 +150,8 @@ impl LiveState {
             running: Arc::new(AtomicBool::new(false)),
             debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
             inject: Arc::new(AtomicBool::new(INJECT_DEFAULT)),
+            input_stopped: AtomicBool::new(false),
+            allow_commas: AtomicBool::new(ALLOW_COMMAS_DEFAULT),
         }
     }
 }
@@ -208,6 +216,52 @@ fn request_stop(app: &AppHandle) {
     }
 }
 
+// Virtual-key codes used by the stop-on-input watch.
+const VK_SPACE: u16 = 0x20;
+const VK_MENU: u16 = 0x12; // Alt
+// SendInput sends our own typed text as VK_PACKET. That is not a physical key, so it is ignored.
+const VK_PACKET: u16 = 0xE7;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetAsyncKeyState(v_key: i32) -> i16;
+}
+
+// Ends the session as soon as the user presses a key or a mouse button. Polled, not hooked:
+// GetAsyncKeyState reports any press since the previous call, so a quick tap is still seen.
+fn stop_on_input(app: AppHandle) {
+    let state = app.state::<LiveState>();
+    // Drop presses from before the watch began, such as the Alt+Space that started the session.
+    input_pressed();
+    while state.running.load(Ordering::SeqCst) {
+        thread::sleep(Duration::from_millis(30));
+        if input_pressed() {
+            // Set before stopping. The final flush still shows in the panel, but is not typed into
+            // whatever window the user just moved to.
+            state.input_stopped.store(true, Ordering::SeqCst);
+            request_stop(&app);
+            return;
+        }
+    }
+}
+
+// True if a non-modifier key or mouse button was pressed since the last call.
+fn input_pressed() -> bool {
+    // Alt+Space is the dictation hotkey, so its Space press does not count.
+    let alt_down = unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } < 0;
+    let mut pressed = false;
+    // Read every key on each call, so each press is consumed exactly once.
+    for vk in 1..=0xFE_u16 {
+        let bits = unsafe { GetAsyncKeyState(i32::from(vk)) };
+        let counts = (bits & 1) != 0
+            && !MODIFIER_KEYS.contains(&vk)
+            && vk != VK_PACKET
+            && !(vk == VK_SPACE && alt_down);
+        pressed |= counts;
+    }
+    pressed
+}
+
 /// Global hotkey handler. Starts or stops dictation without moving focus to this window,
 /// so the app you are typing into keeps the keyboard.
 pub fn toggle_from_hotkey(app: AppHandle) {
@@ -220,6 +274,21 @@ pub fn toggle_from_hotkey(app: AppHandle) {
             }
         });
     }
+}
+
+// Whether commas are kept in the text. Used by live decodes and the file commands.
+pub fn commas_enabled(app: &AppHandle) -> bool {
+    app.state::<LiveState>().allow_commas.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn live_commas_config(app: AppHandle) -> bool {
+    commas_enabled(&app)
+}
+
+#[tauri::command]
+pub fn live_set_commas(app: AppHandle, enabled: bool) {
+    app.state::<LiveState>().allow_commas.store(enabled, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -268,6 +337,9 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
             if let Ok(mut slot) = state.tx.lock() {
                 *slot = Some(tx);
             }
+            state.input_stopped.store(false, Ordering::SeqCst);
+            let watch_app = app.clone();
+            thread::spawn(move || stop_on_input(watch_app));
             Ok(info)
         }
         Ok(Err(e)) => Err(e),
@@ -733,7 +805,13 @@ fn decoder_thread(
             .and_then(|()| write_wav16(&target, &job.samples))
             .and_then(|()| {
                 let started = Instant::now();
-                let result = crate::run_whistle(&target, language.as_deref(), Some(LIVE_THREADS))?;
+                let allow_commas = commas_enabled(&app);
+                let result = crate::run_whistle(
+                    &target,
+                    language.as_deref(),
+                    Some(LIVE_THREADS),
+                    allow_commas,
+                )?;
                 Ok((started.elapsed().as_millis() as u64, result))
             });
 
@@ -758,7 +836,7 @@ fn decoder_thread(
                     queued_ticks: job.queued_ticks,
                     ttft_ms: result.ttft_ms,
                     decode_tps: result.decode_tps,
-                    raw_text: result.text.clone(),
+                    raw_text: result.runner_text.clone(),
                     lcp_len: step.lcp_len,
                     committed_count: step.committed_count,
                     committed_new: step.new_confirmed.len(),
@@ -770,7 +848,9 @@ fn decoder_thread(
                 };
                 let _ = app.emit("live-tick", event);
 
-                if inject.load(Ordering::SeqCst) && !new_text.is_empty() {
+                // Skipped after an input stop, so the final flush does not type into the window the user moved to.
+                let stopped_by_input = app.state::<LiveState>().input_stopped.load(Ordering::SeqCst);
+                if inject.load(Ordering::SeqCst) && !stopped_by_input && !new_text.is_empty() {
                     if own_window_focused(&app) {
                         // This app has focus, so the text stays in the transcript panel only.
                         let _ = app.emit("live-typing", "skipped: this app has focus");

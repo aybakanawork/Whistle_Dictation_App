@@ -1,9 +1,12 @@
 mod agreement;
 mod live;
+mod sanitize;
 mod typing;
 
+use sanitize::sanitize_transcript_text;
+
 // Starts or stops live dictation from any app. Change this to use another shortcut.
-const HOTKEY: &str = "CommandOrControl+Shift+Space";
+const HOTKEY: &str = "Alt+Space";
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -11,6 +14,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+// Set once in setup(). None means HOTKEY is registered. Some holds the notice the UI shows.
+struct HotkeyStatus(Option<String>);
+
+#[tauri::command]
+fn hotkey_error(status: State<HotkeyStatus>) -> Option<String> {
+    status.0.clone()
+}
 
 // Resolved at compile time from the crate root.
 // ponytail: dev-only paths. Release bundles do not ship vendor/ or fixtures/ yet.
@@ -43,7 +56,10 @@ struct RunnerOutput {
 /// What the UI receives: the parsed fields plus the raw streams for debugging.
 #[derive(Serialize)]
 struct TranscriptResult {
+    // Sanitized for display, typing, and LocalAgreement-2.
     text: String,
+    // Exactly what cactus.exe returned, trimmed. Shown in the raw view.
+    runner_text: String,
     language: String,
     ttft_ms: f64,
     decode_tps: f64,
@@ -127,6 +143,7 @@ fn run_whistle(
     audio: &Path,
     language: Option<&str>,
     threads: Option<u32>,
+    allow_commas: bool,
 ) -> Result<TranscriptResult, String> {
     if let Some(lang) = language {
         if !WHISTLE_LANGUAGES.contains(&lang) {
@@ -165,7 +182,8 @@ fn run_whistle(
         .map_err(|e| format!("could not parse cactus.exe output: {e}\n{raw}"))?;
 
     Ok(TranscriptResult {
-        text: parsed.text.trim().to_string(),
+        text: sanitize_transcript_text(parsed.text.trim(), allow_commas),
+        runner_text: parsed.text.trim().to_string(),
         language: parsed.language,
         ttft_ms: parsed.ttft_ms,
         decode_tps: parsed.decode_tps,
@@ -177,23 +195,28 @@ fn run_whistle(
 /// Runs the Cactus native runner on the fixture clip.
 /// ponytail: no timeout yet. Add one if the runner can hang on bad input.
 #[tauri::command]
-async fn transcribe_fixture() -> Result<TranscriptResult, String> {
-    tauri::async_runtime::spawn_blocking(|| run_whistle(Path::new(FIXTURE_WAV), None, None))
-        .await
-        .map_err(|e| e.to_string())?
+async fn transcribe_fixture(app: AppHandle) -> Result<TranscriptResult, String> {
+    let allow_commas = live::commas_enabled(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        run_whistle(Path::new(FIXTURE_WAV), None, None, allow_commas)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Validates a user-picked WAV file, then transcribes it with Whistle.
 #[tauri::command]
 async fn transcribe_audio_file(
+    app: AppHandle,
     path: String,
     language: Option<String>,
 ) -> Result<TranscriptResult, String> {
+    let allow_commas = live::commas_enabled(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let audio = PathBuf::from(&path);
         let fmt = read_wav_format(&audio)?;
         validate_whistle_wav(&fmt)?;
-        run_whistle(&audio, language.as_deref(), None)
+        run_whistle(&audio, language.as_deref(), None, allow_commas)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -201,32 +224,48 @@ async fn transcribe_audio_file(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_shortcut(HOTKEY)
-                .expect("HOTKEY is not a valid shortcut")
-                .with_handler(|app, _shortcut, event| {
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(live::LiveState::new())
+        .setup(|app| {
+            // Registration fails if another app already owns HOTKEY. Keep the app running and show a notice.
+            let hotkey_error = app
+                .global_shortcut()
+                .on_shortcut(HOTKEY, |handle, _shortcut, event| {
                     // Act on the key press only, not the release.
                     if matches!(event.state, tauri_plugin_global_shortcut::ShortcutState::Pressed) {
-                        live::toggle_from_hotkey(app.clone());
+                        live::toggle_from_hotkey(handle.clone());
                     }
                 })
-                .build(),
-        )
-        .manage(live::LiveState::new())
+                .err()
+                .map(|e| {
+                    format!("Alt+Space is not available: {e}. Another app may be using it. Use the Start button instead.")
+                });
+            app.manage(HotkeyStatus(hotkey_error));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             transcribe_fixture,
             transcribe_audio_file,
+            hotkey_error,
             live::live_start,
             live::live_stop,
             live::live_debug_config,
             live::live_set_debug_audio,
             live::live_inject_config,
-            live::live_set_inject
+            live::live_set_inject,
+            live::live_commas_config,
+            live::live_set_commas
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app, event| {
+        // Release the shortcut on exit so no registration outlives the app.
+        if let tauri::RunEvent::Exit = event {
+            let _ = app.global_shortcut().unregister_all();
+        }
+    });
 }

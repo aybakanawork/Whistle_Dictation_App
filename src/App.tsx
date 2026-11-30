@@ -173,6 +173,8 @@ function App() {
   const [model, setModel] = useState<Model>("whistle");
   const [language, setLanguage] = useState("auto");
   const [showDrafts, setShowDrafts] = useState(true);
+  // Off keeps only "." and "?" in Whistle's text. On also keeps ",".
+  const [allowCommas, setAllowCommas] = useState(false);
   const [destination, setDestination] = useState<Destination>("active_app");
   // Result of the last typing attempt: "typed", "skipped: ...", or "failed: ...".
   const [typingStatus, setTypingStatus] = useState("");
@@ -193,6 +195,8 @@ function App() {
   const [audioPath, setAudioPath] = useState("");
 
   const [error, setError] = useState("");
+  // Set when Alt+Space could not be registered. Empty when the shortcut works.
+  const [hotkeyError, setHotkeyError] = useState("");
   const [xruns, setXruns] = useState(0);
   const [debugAudio, setDebugAudio] = useState<DebugConfig | null>(null);
   const [pill, setPill] = useState({ x: 0, y: 0 });
@@ -264,12 +268,27 @@ function App() {
     invoke<boolean>("live_inject_config")
       .then((on) => setDestination(on ? "active_app" : "window"))
       .catch((err) => setError(errorText(err)));
+    invoke<string | null>("hotkey_error")
+      .then((msg) => setHotkeyError(msg ?? ""))
+      .catch((err) => setError(errorText(err)));
+    invoke<boolean>("live_commas_config")
+      .then(setAllowCommas)
+      .catch((err) => setError(errorText(err)));
   }, []);
 
   async function chooseDestination(value: Destination) {
     try {
       await invoke("live_set_inject", { enabled: value === "active_app" });
       setDestination(value);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function setCommas(enabled: boolean) {
+    try {
+      await invoke("live_set_commas", { enabled });
+      setAllowCommas(enabled);
     } catch (err) {
       setError(errorText(err));
     }
@@ -284,13 +303,10 @@ function App() {
     }
   }
 
-  // Alt+Space toggles live dictation. Alt+Shift+D switches Full and Floating.
+  // Alt+Space is a global shortcut handled in Rust, so it also works from other apps. Alt+Shift+D switches Full and Floating.
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
-      if (e.altKey && e.code === "Space") {
-        e.preventDefault();
-        void toggleLive();
-      } else if (e.altKey && e.shiftKey && e.code === "KeyD") {
+      if (e.altKey && e.shiftKey && e.code === "KeyD") {
         e.preventDefault();
         setMode((m) => (m === "full" ? "floating" : "full"));
       }
@@ -547,6 +563,11 @@ function App() {
               Audio buffer glitches: {xruns}. Dictation continues. Only fatal errors stop it.
             </p>
           )}
+          {hotkeyError && (
+            <p className="notice" role="status">
+              {hotkeyError}
+            </p>
+          )}
 
           <div className="canvas">
             {segments.length === 0 ? (
@@ -638,7 +659,7 @@ function App() {
               {live ? `VAD: ${vad}` : "VAD: off"}
             </span>
             <span className="hint">
-              <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> start or stop, from any app
+              <kbd>Alt</kbd> + <kbd>Space</kbd> start or stop, from any app
             </span>
           </div>
 
@@ -806,6 +827,23 @@ function App() {
                 aria-checked={showDrafts}
                 aria-labelledby="drafts-label"
                 onClick={() => setShowDrafts((v) => !v)}
+              />
+            </div>
+
+            <div className="group row-between">
+              <div>
+                <div className="label" id="commas-label">
+                  Keep commas
+                </div>
+                <div className="muted">Off keeps only . and ? in the text</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                className="switch"
+                aria-checked={allowCommas}
+                aria-labelledby="commas-label"
+                onClick={() => void setCommas(!allowCommas)}
               />
             </div>
 
