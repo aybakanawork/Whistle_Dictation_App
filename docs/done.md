@@ -188,3 +188,9 @@
 - Recorded that the 30 s decode window is the current cap, and that the tick guard already stops ticks from piling up. Slice 4 starts from these facts.
 - Open decisions are listed in the roadmap: sound defaults, pill entry point, auto-stop default, and window length.
 - No source, Tauri configuration, build files, or packages were changed. The Tauri 2 window option names are still unverified (the web search was declined), and the roadmap says so.
+
+## README rewritten with app overview, setup, and known limits
+
+- Replaced the two-line README with an overview, current features, requirements, setup, run and build commands, usage, settings, known limits, repository layout, and how to run the standalone tests.
+- Facts come from the code and docs. Known limits are the ones recorded in `troubleshooting.md` and `roadmap.md`. The Windows version is not claimed beyond "Windows (64-bit)".
+- No source, Tauri configuration, or build files were changed.
