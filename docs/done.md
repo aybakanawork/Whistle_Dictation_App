@@ -179,3 +179,12 @@
 - Decision: symbols become spaces rather than being deleted, so `hello—world` stays two words. The ponytail note in `sanitize.rs` covers the one known gap (`email@host` reads as two words).
 - Verification: the four sanitizer tests pass, run standalone with `rustc --test` on `sanitize.rs`. That run used no Tauri code and no new installs. The full `cargo build` and `npm run build` were not run in this pass, so the wiring in `lib.rs`, `live.rs`, and `App.tsx` is checked by reading only.
 - Not verified: real Whistle output through the sanitizer, the Settings switch, and the live path.
+
+## Roadmap: future dictation features recorded as vertical slices
+
+- Added `docs/roadmap.md`. The repo had no roadmap or scratchpad file, so this is the first one. Slices follow the vertical-slice rule: each has a UI result and an exit gate. Each version inside a slice is one testable feature.
+- Covered: start and stop sound cue, floating pill (v0.2 to v0.4), opt-in stop on click or typing (v0.5 and v0.6), and lag and window tuning (v0.7 to v0.10).
+- Recorded a gap: the stop-on-input watcher runs on every session with no setting. Slice 3 makes it opt-in.
+- Recorded that the 30 s decode window is the current cap, and that the tick guard already stops ticks from piling up. Slice 4 starts from these facts.
+- Open decisions are listed in the roadmap: sound defaults, pill entry point, auto-stop default, and window length.
+- No source, Tauri configuration, build files, or packages were changed. The Tauri 2 window option names are still unverified (the web search was declined), and the roadmap says so.
