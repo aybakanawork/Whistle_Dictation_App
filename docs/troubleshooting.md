@@ -136,3 +136,11 @@
 ## Global hotkey does nothing, or the app fails to start with "HOTKEY is not a valid shortcut"
 
 - The shortcut string is in `HOTKEY` (`lib.rs`), in the form `CommandOrControl+Shift+Space`. If another app already owns the combination, Windows won't deliver it. Change `HOTKEY` and rebuild.
+
+## "Cannot read the microphone settings: ... Cannot change thread mode after it is set (os error -2147417850)" after plugging in a mic
+
+- Signature: `Cannot read the microphone settings: Failed to get audio client: Cannot change thread mode after it is set. (os error -2147417850)`. Only the default input device fails. Enumerated devices still open.
+- Error code: 0x80010106 = `RPC_E_CHANGED_MODE`. Sticks for the rest of the process. Only a restart clears it.
+- Root cause (from cpal issue RustAudio/cpal#1402, reported on cpal 0.18.2, which this app pins): Windows fires default-device notifications (`OnDeviceStateChanged` / `OnDeviceRemoved`) on MMDevAPI thread-pool threads. cpal's `com_initialized()` runs there with `COINIT_APARTMENTTHREADED`. The pool thread becomes an STA and stays one. The default-device activation (`ActivateAudioInterfaceAsync`) then fails on that thread once the process also has an MTA thread.
+- Trigger here: plugging in a mic changes the device state, which fires the notification.
+- Status: open. Not reproduced locally. The fix belongs upstream in cpal, or needs a workaround in the app.
