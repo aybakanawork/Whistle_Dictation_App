@@ -254,6 +254,7 @@ pub fn run() {
             live::live_stop,
             live::live_debug_config,
             live::live_set_debug_audio,
+            live::live_debug_files,
             live::live_inject_config,
             live::live_set_inject,
             live::live_commas_config,

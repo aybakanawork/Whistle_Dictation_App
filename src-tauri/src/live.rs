@@ -187,6 +187,34 @@ pub fn live_set_debug_audio(app: AppHandle, enabled: bool) {
         .store(enabled, Ordering::SeqCst);
 }
 
+#[derive(Serialize)]
+pub struct DebugFile {
+    name: String,
+    path: String,
+    seconds: f32,
+}
+
+// Lists the saved debug WAVs, oldest first. Names start with a timestamp, so name order is time order.
+#[tauri::command]
+pub fn live_debug_files(app: AppHandle) -> Result<Vec<DebugFile>, String> {
+    let dir = debug_dir(&app)?;
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(Vec::new()); // folder not created yet
+    };
+    let mut files: Vec<DebugFile> = entries
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "wav"))
+        .map(|e| DebugFile {
+            name: e.file_name().to_string_lossy().into_owned(),
+            path: e.path().display().to_string(),
+            // 16 kHz mono 16-bit: 32000 bytes per second after the 44-byte header.
+            seconds: e.metadata().map_or(0, |m| m.len().saturating_sub(44)) as f32 / 32000.0,
+        })
+        .collect();
+    files.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(files)
+}
+
 fn debug_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_data_dir()
@@ -777,10 +805,10 @@ fn decoder_thread(
         }
         let window_sec = job.samples.len() as f32 / TARGET_RATE as f32;
 
-        // The window is written once, to the file cactus.exe reads. With debug audio on, that file
-        // is a timestamped copy in the debug folder and stays on disk. With it off, the reused
-        // temp file is used and removed when the session ends. Either way there are no extra writes.
-        let debug_on = debug.enabled.load(Ordering::SeqCst);
+        // The window is written once, to the file cactus.exe reads. With debug audio on, the final
+        // window of an utterance is a timestamped file in the debug folder and stays on disk. Ticks
+        // only repeat its start, so they use the reused temp file, removed when the session ends.
+        let debug_on = debug.enabled.load(Ordering::SeqCst) && job.final_flush;
         let (target, debug_wav) = if debug_on {
             let name = format!(
                 "dictation_{}_utt{}_tick{:03}.wav",

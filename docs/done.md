@@ -194,3 +194,11 @@
 - Replaced the two-line README with an overview, current features, requirements, setup, run and build commands, usage, settings, known limits, repository layout, and how to run the standalone tests.
 - Facts come from the code and docs. Known limits are the ones recorded in `troubleshooting.md` and `roadmap.md`. The Windows version is not claimed beyond "Windows (64-bit)".
 - No source, Tauri configuration, or build files were changed.
+
+## Debug audio: one file per utterance, plus a batch test tab
+
+- Debug WAVs are now saved only for the `final_flush` window of each utterance (`decoder_thread`). Ticks grow the same buffer from its start, so the final window already holds all earlier tick audio. Ticks decode from the reused temp file. Trade-off: the exact audio of intermediate ticks is no longer kept.
+- New command `live_debug_files` lists the saved WAVs (name, path, seconds from file size).
+- New "Debug audio" view (top bar switch). "Transcribe all" runs `transcribe_audio_file` on each file in turn with the current language, and fills a result per row. Disabled during a live session. A failing file only marks its own row.
+- Verification: `tsc` + `vite build` pass, `cargo check` (gnu toolchain) finishes clean. Not run in the app yet.
+- Known gap: the Alt+Space hotkey can still start live dictation during a batch run. Batch and live would then compete for CPU.

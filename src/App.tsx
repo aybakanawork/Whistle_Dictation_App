@@ -13,6 +13,10 @@ type Destination = "window" | "active_app";
 type VadState = "silence" | "speaking" | "hangover";
 type Status = "Ready" | "Listening" | "Speaking" | "VAD Silence" | "Transcribing" | "Error";
 type TextView = "stabilized" | "raw";
+type Tab = "live" | "debug";
+
+// Returned by live_debug_files.
+type DebugFile = { name: string; path: string; seconds: number };
 
 // Returned by transcribe_fixture and transcribe_audio_file.
 type TranscriptResult = {
@@ -190,7 +194,12 @@ function App() {
   const sessionRef = useRef(0);
 
   // File and fixture runs.
-  const [busy, setBusy] = useState<"fixture" | "file" | null>(null);
+  const [busy, setBusy] = useState<"fixture" | "file" | "batch" | null>(null);
+
+  // Debug audio tab: saved WAVs and their transcripts, keyed by path.
+  const [tab, setTab] = useState<Tab>("live");
+  const [debugFiles, setDebugFiles] = useState<DebugFile[]>([]);
+  const [batchResults, setBatchResults] = useState<Record<string, string>>({});
   const [result, setResult] = useState<TranscriptResult | null>(null);
   const [audioPath, setAudioPath] = useState("");
 
@@ -393,6 +402,36 @@ function App() {
     );
   }
 
+  async function refreshDebugFiles() {
+    try {
+      setDebugFiles(await invoke<DebugFile[]>("live_debug_files"));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  // Transcribes the files one after another with the current language. A failure fills that row only.
+  async function transcribeAll() {
+    setBusy("batch");
+    setError("");
+    setBatchResults({});
+    for (const f of debugFiles) {
+      setBatchResults((prev) => ({ ...prev, [f.path]: "..." }));
+      let text: string;
+      try {
+        const r = await invoke<TranscriptResult>("transcribe_audio_file", {
+          path: f.path,
+          language: language === "auto" ? null : language,
+        });
+        text = r.text || "(empty)";
+      } catch (err) {
+        text = `Error: ${errorText(err)}`;
+      }
+      setBatchResults((prev) => ({ ...prev, [f.path]: text }));
+    }
+    setBusy(null);
+  }
+
   function clearAll() {
     setSegments([]);
     setTicks([]);
@@ -518,6 +557,18 @@ function App() {
           <StatusChip status={status} />
         </div>
         <div className="topbar-right">
+          <Segmented
+            label="View"
+            options={[
+              { value: "live" as Tab, label: "Dictation" },
+              { value: "debug" as Tab, label: "Debug audio" },
+            ]}
+            value={tab}
+            onChange={(t) => {
+              setTab(t);
+              if (t === "debug") void refreshDebugFiles();
+            }}
+          />
           <Segmented label="Interface mode" options={MODE_OPTIONS} value={mode} onChange={setMode} />
           <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={setTheme} />
           <button
@@ -533,7 +584,7 @@ function App() {
       </header>
 
       <div className={settingsOpen ? "workspace" : "workspace no-settings"}>
-        <main className="main-col">
+        <main className="main-col" hidden={tab !== "live"} style={tab === "live" ? undefined : { display: "none" }}>
           <div className="canvas-head">
             <span>
               Live transcript | {langLabel}
@@ -767,6 +818,65 @@ function App() {
           </details>
         </main>
 
+        {tab === "debug" && (
+          <main className="main-col">
+            <div className="canvas-head">
+              <span>
+                Debug audio | {debugFiles.length} files | {langLabel}
+              </span>
+              <span className="row-wrap">
+                <button type="button" className="btn btn-ghost" onClick={() => void refreshDebugFiles()} disabled={busy !== null}>
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void transcribeAll()}
+                  disabled={live || busy !== null || debugFiles.length === 0}
+                >
+                  {busy === "batch" ? "Transcribing..." : "Transcribe all"}
+                </button>
+              </span>
+            </div>
+            {live && (
+              <p className="notice" role="status">
+                Stop live dictation to transcribe. Both would compete for the CPU.
+              </p>
+            )}
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="tick-log" style={{ maxHeight: "none" }} role="region" aria-label="Saved debug audio">
+              {debugFiles.length === 0 ? (
+                <p className="muted">
+                  No saved audio yet. Turn on Save debug audio in Settings and dictate. Folder: {debugAudio?.dir ?? "-"}
+                </p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">File</th>
+                      <th scope="col">Sec</th>
+                      <th scope="col">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {debugFiles.map((f) => (
+                      <tr key={f.path}>
+                        <td>{f.name}</td>
+                        <td>{f.seconds.toFixed(1)}</td>
+                        <td className="tick-text">{batchResults[f.path] ?? ""}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </main>
+        )}
+
         {settingsOpen && (
           <aside id="settings-panel" className="settings" aria-label="Settings">
             <h2>Preferences</h2>
@@ -872,7 +982,7 @@ function App() {
                 <div className="label" id="debug-label">
                   Save debug audio
                 </div>
-                <div className="muted">Each decode window as a WAV, for mic checks.</div>
+                <div className="muted">Final window of each utterance as a WAV. See the Debug audio tab.</div>
               </div>
               <button
                 type="button"
