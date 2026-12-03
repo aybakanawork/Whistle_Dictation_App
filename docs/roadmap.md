@@ -62,6 +62,8 @@ Status: not started. The current watcher is always on, so this is a behaviour ch
 
 Status: not started. Each version has a measurable exit gate, so the numbers decide the next step.
 
+See `2026-12-01_window-and-latency-ideas.md`. Its finding: v0.8 below cannot trim at a word boundary without word timestamps.
+
 The problem: each tick decodes the full utterance, so decode time grows toward the 30 s cap. The tick guard stops ticks from piling up, but a slow decode still adds lag.
 
 - v0.7 Lag telemetry, no behaviour change
