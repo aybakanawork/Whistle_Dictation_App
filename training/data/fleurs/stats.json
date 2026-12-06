@@ -1,0 +1,38 @@
+{
+  "train": {
+    "clips": 2524,
+    "hours": 8.283,
+    "mean_duration_s": 11.81,
+    "skipped_duration": 2,
+    "skipped_empty_text": 0,
+    "skipped_missing_metadata": 0,
+    "tsv_rows": 2526,
+    "digit_clips": 532,
+    "over_320_base_tokens": 0,
+    "max_base_tokens": 201
+  },
+  "validation": {
+    "clips": 337,
+    "hours": 1.112,
+    "mean_duration_s": 11.88,
+    "skipped_duration": 1,
+    "skipped_empty_text": 0,
+    "skipped_missing_metadata": 0,
+    "tsv_rows": 338,
+    "digit_clips": 44,
+    "over_320_base_tokens": 0,
+    "max_base_tokens": 163
+  },
+  "test": {
+    "clips": 742,
+    "hours": 2.595,
+    "mean_duration_s": 12.59,
+    "skipped_duration": 1,
+    "skipped_empty_text": 0,
+    "skipped_missing_metadata": 0,
+    "tsv_rows": 743,
+    "digit_clips": 133,
+    "over_320_base_tokens": 0,
+    "max_base_tokens": 211
+  }
+}

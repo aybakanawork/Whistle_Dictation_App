@@ -25,6 +25,7 @@ dist-ssr
 *.cact
 *.safetensors
 *.pyc
+*.wav
 
 # Cactus vendor binaries and model weights (whistle.cact is 16.9 MB)
 src-tauri/vendor/

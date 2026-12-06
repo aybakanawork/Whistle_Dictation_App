@@ -1,0 +1,136 @@
+{
+  "model": "faster-whisper base (int8, cpu)",
+  "language": "tr",
+  "mode": "lower",
+  "clips": 742,
+  "scored_clips": 742,
+  "empty_references": 0,
+  "normalized_wer_pct": 29.65,
+  "normalized_cer_pct": 8.0,
+  "length_ratio": 1.002,
+  "premature_cutoffs": 0,
+  "replacement_chars": 0,
+  "tr_detection_pct": 100.0,
+  "worst": [
+    {
+      "audio": "audio/test/1769159075613236297.wav",
+      "cer_pct": 44.1,
+      "ref": "araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı",
+      "hyp": "Araj aynı gün takip bir ben 12 sıvır Giyete eme de kalay yerine kaldırıldı"
+    },
+    {
+      "audio": "audio/test/10535511649972840884.wav",
+      "cer_pct": 40.7,
+      "ref": "bir gözlemci sokaklarında çetelerinin dolaşarak mağazaları yağmalamasıyla bişkekin bir anarşi durumuna saplandığını söyledi",
+      "hyp": "Bir gözlemci sokaklarında çetelerinin dolaşarak mazaları yağmalamasıyla bir çetelerinin dolaşarak mazaları yağmalamasıyla bir anarşı durumuna saplanlarını söyledi."
+    },
+    {
+      "audio": "audio/test/3568363072144453014.wav",
+      "cer_pct": 38.5,
+      "ref": "latin dil ailesinden bir dil biliyorsanız portekizce öğrenmenin daha kolay olacağını söylemeye bile gerek yok",
+      "hyp": "4. 9. Ailesine 1. biliyorsanız portakizce öğrenmenin daha kolay olacağını söylemeye bile gerekiyor. 4. 4. 4. 4. 4. 5. 5. 5. 6. 4. 4."
+    },
+    {
+      "audio": "audio/test/7737199873163370997.wav",
+      "cer_pct": 36.2,
+      "ref": "erkekler ayakta super g yi avustralyalı mitchell gourley on birinci sırada bitirdi çek yarışmacı oldrich jelinek erkekler oturarak super g de on altıncı bitirdi",
+      "hyp": "Arkikler ayakta süperciyi Australyağım Miçal Gorley 11. sarıda biterim. Çek girişmacı Oğuz 3, Celinek, Arkikler oturarak süperci de 16. biterildi."
+    },
+    {
+      "audio": "audio/test/8458312724383490809.wav",
+      "cer_pct": 35.7,
+      "ref": "milattan önce üçüncü yüzyılda mısırlılar tarafından inşa edilen büyük piramit ölen firavunları onurlandırmak için inşa edilen birçok büyük piramitten biridir",
+      "hyp": "MİLATTAN ÖNCE 3. Yözyaz ile MİSIRLİLAR TALFUNDAN INŞÅ AEDILEN BİRİK PİRAMİT ÖLEN FİRAMUNLARı ONORLANDırmak için INŞÅ AEDILEN BİRİK ÇO"
+    },
+    {
+      "audio": "audio/test/14796200043332062398.wav",
+      "cer_pct": 32.1,
+      "ref": "futbol basketbol voleybol sutopu eskrim ragbi bisiklete binme buz hokeyi patenli hokey ve f1 motorlu araç yarışları popüler sporlardandır",
+      "hyp": "Football Basketball, Volley Balls Utopu, X-Grim, Ragnum, Müzikle, Buzokey, Batel Nokey ve F1 Motorlu Arat, Çarjilerin Poplar Sporlar'dandır."
+    },
+    {
+      "audio": "audio/test/17740095837750510376.wav",
+      "cer_pct": 32.1,
+      "ref": "mosazor döneminin doruklarındaki yırtıcısıydı dolayısıyla diğer mosazorlardan başka hiçbir şeyden korkmuyordu",
+      "hyp": "Mosuzor döneminin doluyası ile diğer Mosuzorlardan başka hiçbir şeyden korkmuyor."
+    },
+    {
+      "audio": "audio/test/3760582813802136359.wav",
+      "cer_pct": 31.3,
+      "ref": "falklands resmi para birimi değeri bir ingiliz sterlinine gbp denk şekilde ayarlanmış olan falkland sterlinidir fkp",
+      "hyp": "Faultlands Resmi para birimi değeri bir İngiliz Seterlenine, parantez içinde G B P, denk gelecek şekilde ayarlanmış olan Faultlands Seterlenidir. F K P."
+    },
+    {
+      "audio": "audio/test/3455279210736513126.wav",
+      "cer_pct": 31.2,
+      "ref": "ana sahnelerde müzik bitmiş olsa bile festivalin gece geç saatlere kadar müzik çalmaya devam edecek olan kısımları olabileceğini unutmayın",
+      "hyp": "Anlaşılmıyorum. Fesivalin gece geç sarp müzik çalmaya devam edecek olan kısımları olabileceğini unutmayın."
+    },
+    {
+      "audio": "audio/test/3905389508959025532.wav",
+      "cer_pct": 31.0,
+      "ref": "hiçbir tsunami uyarısı yapılmadı ve cakarta jeofizik ajansına göre sarsıntı 6.5 büyüklüğü koşulunu karşılamadığından tsunami uyarısı yapılmayacak",
+      "hyp": "Hiçbir tussumun evi uyurası yapılmadı ve cekarta geofizik acasına göre sarsıntı altın oktabaş büyük duyu koşulunu karşılama dinlendan tussunun evi uyurası yapılmayacak."
+    },
+    {
+      "audio": "audio/test/12806793864526178804.wav",
+      "cer_pct": 30.6,
+      "ref": "keçilerin ilk kez yaklaşık 10.000 yıl önce iranın zagros dağlarında evcilleştirildikleri tahmin edilmektedir",
+      "hyp": "Köçülerin ilk kez yaklaşık 10 bin yıl önce İranın zagrosluğularında Elcirli eşitler düğüklüğünü tahmin edilmek istersin"
+    },
+    {
+      "audio": "audio/test/2071820348754126209.wav",
+      "cer_pct": 30.5,
+      "ref": "daha sonra cambridgedeki addenbrooke hastanesine nakledildi",
+      "hyp": "Daha sonra kendi lüçteki edin buruk hastanesine nakledildi."
+    },
+    {
+      "audio": "audio/test/9394144658822050352.wav",
+      "cer_pct": 30.5,
+      "ref": "japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi",
+      "hyp": "Japon yönün nükle arayacağısına göre tesiste radio aktif seyizcim ve yödün tesbidelinde."
+    },
+    {
+      "audio": "audio/test/5374249608918277291.wav",
+      "cer_pct": 30.5,
+      "ref": "kırsal bölgelerde araba kullanmaya aşina değilseniz gözünüzü dört açın dik eğimler dar şeritler ve keskin virajlar sizi bekliyor",
+      "hyp": "Kırsal bölgelerde araba kullanmaya aşına değilseniz 144 dk'inler, 4 şeyler ve keskin bir aracan siz bekliyoruz."
+    },
+    {
+      "audio": "audio/test/16222696873341846444.wav",
+      "cer_pct": 28.8,
+      "ref": "daha sonra cambridgedeki addenbrooke hastanesine nakledildi",
+      "hyp": "Daha sonra Kenberi'şteki Edim Brok hastanesinin akledildi."
+    },
+    {
+      "audio": "audio/test/7815420683638893848.wav",
+      "cer_pct": 28.2,
+      "ref": "ana subje için en etkili alanın görüntüyü boylamsal ve düzlemsel biçimde üçe ayıran hatların birleşme noktası olduğunu ifade eder örneğe bakın",
+      "hyp": "Anas Fümze için en etkili alanın görüntüyü Boylemsal ve düzdenfsel biçimde 3 ayıram hatların birleşmen oktuğunu ifade eder. Parantez içinde örmeye bakın."
+    },
+    {
+      "audio": "audio/test/17852587503037476310.wav",
+      "cer_pct": 28.1,
+      "ref": "hastalık konusunda bm uzmanı olan danielle lantagne salgına muhtemelen barış gücündekilerin neden olduğunu söyledi",
+      "hyp": "Asılın konusunda, birleşmiş milletler uzmanı olan deniyor, lan tak ne, salgına, muhtemelen barış gücündeki rün neden olduğunu söyledi."
+    },
+    {
+      "audio": "audio/test/16673229312040116612.wav",
+      "cer_pct": 28.0,
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "Rolan Domendoza eminaltı tüfeyle tuvizlere ateş açtı."
+    },
+    {
+      "audio": "audio/test/7697601560565597508.wav",
+      "cer_pct": 27.6,
+      "ref": "kadınların oturma grubundaki 4 kayakçı koşularını tamamlayamadı ve dev slalomdaki toplam 117 kayakçının 45i yarışta yer alamadı",
+      "hyp": "Kadınların oturma grubundaki 4 kayakçı koşullarını tamamlayamadı ve dev sılalı umdaki toplam bir zonu yedi kayakçının kırk beşi yarı işle yer alalım oda"
+    },
+    {
+      "audio": "audio/test/9762523419283830415.wav",
+      "cer_pct": 27.1,
+      "ref": "araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı",
+      "hyp": "Araj aynı gün takriye ben 12 sıfır sıfır, GMT'de kaza yerinden kaldırıldı."
+    }
+  ]
+}

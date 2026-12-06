@@ -1,0 +1,195 @@
+{
+  "weights": "<base whistle.cact>",
+  "language": "auto",
+  "mode": "lower",
+  "clips": 150,
+  "scored_clips": 150,
+  "empty_references": 0,
+  "normalized_wer_pct": 135.25,
+  "normalized_cer_pct": 73.43,
+  "ref_chars": 19640,
+  "hyp_chars": 21611,
+  "length_ratio": 1.1,
+  "premature_cutoffs": 6,
+  "replacement_chars": 0,
+  "raw_reference_wer_pct": 134.32,
+  "raw_reference_cer_pct": 78.29,
+  "mean_ttft_ms": 8554.9,
+  "mean_decode_tps": 27.8,
+  "tr_detection_pct": 0.0,
+  "tr_char_counts": {
+    "ğ": 0,
+    "ş": 0,
+    "ı": 0,
+    "ç": 3,
+    "ö": 15,
+    "ü": 47
+  },
+  "decomposed_marks": {
+    "U+0307": 0,
+    "U+0327": 0,
+    "U+0306": 0
+  },
+  "worst": [
+    {
+      "audio": "audio/test/12045423256816168323.wav",
+      "wer_pct": 333.3,
+      "cer_pct": 208.0,
+      "lid": "pl",
+      "ref": "tüm unsurlar dikkate alındığında atalarımızın protein sorunlarını bugün savandaki şempanzelerle benzer şekilde çözmeleri bizi şaşırtmamalı",
+      "hyp": "Tu mówią się, że w krótkiej oznaczeniu, że w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu."
+    },
+    {
+      "audio": "audio/test/1184980191999088061.wav",
+      "wer_pct": 287.5,
+      "cer_pct": 141.6,
+      "lid": "en",
+      "ref": "ayrıca bloglar öğrencilerin yazımını geliştirmeye yardımcı olabilir öğrenciler blog deneyimlerine genellikle özensiz dilbilgisi ve yazım hatalarıyla başlarken bir okuyucu kitlenin varlığı genellikle bunu değiştirir",
+      "hyp": "\"I read your book, Clarke, or Angela Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana."
+    },
+    {
+      "audio": "audio/test/10535511649972840884.wav",
+      "wer_pct": 284.6,
+      "cer_pct": 96.7,
+      "lid": "fr",
+      "ref": "bir gözlemci sokaklarında çetelerinin dolaşarak mağazaları yağmalamasıyla bişkekin bir anarşi durumuna saplandığını söyledi",
+      "hyp": "Pire gauze d'Angers, faut qu'avec la vendette, j'étais le nom de la charade, mais ça aurait eu un mal à ma sélection, puisqu'il y a une pierre à nager de rôme dans sa plainte, une seule idée."
+    },
+    {
+      "audio": "audio/test/13213290455858218904.wav",
+      "wer_pct": 252.6,
+      "cer_pct": 165.4,
+      "lid": "pl",
+      "ref": "yüksek enlemlerde veya dağ geçitlerinde araç kullanacak olan herhangi bir kimse kar buz veya donma ihtimalini göz önünde bulundurmalıdır",
+      "hyp": "Jak sygnał nam derde, wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, ż"
+    },
+    {
+      "audio": "audio/test/12027768157528536575.wav",
+      "wer_pct": 228.6,
+      "cer_pct": 93.6,
+      "lid": "fr",
+      "ref": "çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir",
+      "hyp": "Toujours tard, il m'a l'un ici de Smara, mais il y a un tard grâce à quatre trucs qui sont décès l'arrêt de l'aide, quand il y a une vacmaille à l'extrême."
+    },
+    {
+      "audio": "audio/test/13201771079219919847.wav",
+      "wer_pct": 220.0,
+      "cer_pct": 118.1,
+      "lid": "fr",
+      "ref": "1920lerde çoğu vatandaş ve ulusun egemen tavrı barışçılık ve izolasyondu",
+      "hyp": "Pendant que ceux-ci ont mis l'argue, chaud ou attenda, je vais où, sont également tables, voire se récupérent des orations de."
+    },
+    {
+      "audio": "audio/test/13482708715020153123.wav",
+      "wer_pct": 208.3,
+      "cer_pct": 117.9,
+      "lid": "fr",
+      "ref": "yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlığındadır",
+      "hyp": "Il y a un cobour et qu'un travail avec les chocs est mischkélamétré, vous actez à la TIC, jusque l'amétré, quand on est en danger."
+    },
+    {
+      "audio": "audio/test/11594938667960524728.wav",
+      "wer_pct": 200.0,
+      "cer_pct": 94.3,
+      "lid": "fr",
+      "ref": "duyuru trumpın türkiye cumhurbaşkanı recep tayyip erdoğan ile yaptığı telefon görüşmesinden sonra yapıldı",
+      "hyp": "Dureux, Trump, Turquie et Doumboule voient ce qu'on téléville par exemple à l'origine. Il y a peu de téléphones que le juge President saurait au pouvoir."
+    },
+    {
+      "audio": "audio/test/13192594714929687875.wav",
+      "wer_pct": 200.0,
+      "cer_pct": 79.3,
+      "lid": "fr",
+      "ref": "gezegenin nehirlerinden okyanuslara dökülen suyun tam yüzde 20si amazondan geliyor",
+      "hyp": "Qu'est-ce qu'il y a ? N'est-ce qu'il y a ? N'est-ce qu'il y a ? N'est-ce qu'il y a ?"
+    },
+    {
+      "audio": "audio/test/13329516515408935834.wav",
+      "wer_pct": 197.4,
+      "cer_pct": 105.1,
+      "lid": "pl",
+      "ref": "dinozor tüylerinde kuş tüyü sapı adı verilen iyi gelişmiş bir sap olmadığı fakat çengeller ve çengelcikler gibi diğer tüy özellikleri bulunduğundan araştırmacılar kuş tüyü sapının muhtemelen bu özelliklerden daha sonra ortaya çıkan bir evrimsel gelişme olduğu sonucuna vardı",
+      "hyp": "Wynozorczył je rynkę, kuszczył zapłady w Irlandii i jeżeliśmy śwież zapładł może fakat, cięga dla artywy, cięga dzi który błądą dądaną, ale środowiska dla kuszczył zapładą, mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię t"
+    },
+    {
+      "audio": "audio/test/10660750621675264830.wav",
+      "wer_pct": 194.7,
+      "cer_pct": 101.7,
+      "lid": "pl",
+      "ref": "tibet meditasyonunun merkezi tanrı yogasıdır çeşitli tanrıların görselleştirilmesiyle enerji kanalları temizlenir çakralar aktif hale getirilir ve aydınlanma bilinci oluşturulur",
+      "hyp": "Tibet, medytacją nun marquisy, tan rio residar. Czy się tytanią, którą jeszcze się nie zmienią? Jeszcze jeszcze się nie zmienią. Jeszcze jeszcze się nie zmienią. Czy jeszcze jeszcze się zmienią? Jeszcze jeszcze się zmienią. Jeszcze jeszcze się zmienią."
+    },
+    {
+      "audio": "audio/test/13193459968117591951.wav",
+      "wer_pct": 194.1,
+      "cer_pct": 87.0,
+      "lid": "fr",
+      "ref": "aslan sürüleri otuz civarında dişi ve yavruyla birlikte bir ila üç arasında değişen yetişkin akraba erkekten oluşur",
+      "hyp": "En cela, si vous le savez, au troisième arrêt de la déchaîne, pays avril à Bibliothèque Bir, il a eu une characée de la déchaîne Yetiskin à Kraba et à Kyktan en deux choses."
+    },
+    {
+      "audio": "audio/test/12386070057721875715.wav",
+      "wer_pct": 190.9,
+      "cer_pct": 115.3,
+      "lid": "fr",
+      "ref": "sonuç olarak bir engelin üstesinden gelmek için beraber çalışılan bir kuruluşun süreci müşterilerin gereksinimlerine hizmet edecek yeni bir yenilikçi sürece öncü olabilir",
+      "hyp": "Son nouveau l'arraque bien engagée entre les scénarios galmiques qui ont besoin d'un bâtiment sur le sujet, nous souhaitaient vérifier les scénarios galmiques qui ont besoin d'un bâtiment sur le sujet, nous souhaitaient vérifier les scénarios galmiques qui ont besoin d'un bâtiment."
+    },
+    {
+      "audio": "audio/test/10760091089267409199.wav",
+      "wer_pct": 187.5,
+      "cer_pct": 78.4,
+      "lid": "fr",
+      "ref": "sahneler piramitlerin üzerine yansıtılır ve farklı piramitler aydınlatılır",
+      "hyp": "Saint-Mélar, pilamite-t-elle une uselle néancellaire, les fracas de pilamite-néan-iden-néancellaire ?"
+    },
+    {
+      "audio": "audio/test/11725220502151423992.wav",
+      "wer_pct": 186.7,
+      "cer_pct": 92.9,
+      "lid": "fr",
+      "ref": "yirminci yüzyılda gerçekleştirilen araştırmalar iki farklı genetik varyasyon havuzu olduğunu göstermiştir gizli ve dışa vurulan",
+      "hyp": "Il m'induise au dégât CPC de l'analyste rémunéré et qu'il faut accueillir une équipe d'alliation à vos ordres au niveau de l'analyste rémunéré. Qu'est-ce que vous voulez ?"
+    },
+    {
+      "audio": "audio/test/10770402786745665462.wav",
+      "wer_pct": 185.7,
+      "cer_pct": 79.7,
+      "lid": "fr",
+      "ref": "televizyon haberleri santralden yükselen beyaz dumanı gösteriyor",
+      "hyp": "Télévision travaille les centrales d'un excellent baissement de mon agoste et du hoche."
+    },
+    {
+      "audio": "audio/test/10612660122923021939.wav",
+      "wer_pct": 185.7,
+      "cer_pct": 70.6,
+      "lid": "en",
+      "ref": "çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir",
+      "hyp": "\"To Juglar?\" \"If Madan is to smile a very hot dog as Pakadad, Churchill is gonna end on a corruption by coming out of his trailer.\""
+    },
+    {
+      "audio": "audio/test/1228876447420012394.wav",
+      "wer_pct": 183.3,
+      "cer_pct": 70.7,
+      "lid": "fr",
+      "ref": "internette yapılan düşman çevre rotası araması muhtemelen yerel bir şirketin adresini sağlayacaktır",
+      "hyp": "Internet est pendant du chemin de cheveté de l'OTC à Ramassé, Murtha Malan et Radbir Chirketin entre les cinés sans réalité acteurs."
+    },
+    {
+      "audio": "audio/test/10672808331401656242.wav",
+      "wer_pct": 181.2,
+      "cer_pct": 83.3,
+      "lid": "en",
+      "ref": "savaş sona erdikten sonra iki yıl geçmesiyle birlikte eski müttefikler artık düşmandı ve soğuk savaş başladı",
+      "hyp": "So as soon as I had it done for, I killed each facilitator, as to mute the victoria, or out to Schwanda, they fought so as to wash other."
+    },
+    {
+      "audio": "audio/test/12178176026184310828.wav",
+      "wer_pct": 180.0,
+      "cer_pct": 80.9,
+      "lid": "de",
+      "ref": "bazı atomların kararsız çekirdekleri vardır yani küçük bir müdahaleyle ya da hiç müdahale olmadan parçalanabilirler",
+      "hyp": "Baser-Tonnen, Karas ist schickelt, der war durch Jahr nicht schickelt mit der Eile, ja da hieß mit der Eile, ohne dann parche er dann ein bisschen lächer."
+    }
+  ]
+}

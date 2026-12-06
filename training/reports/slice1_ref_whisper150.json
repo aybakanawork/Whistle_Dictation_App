@@ -1,0 +1,136 @@
+{
+  "model": "faster-whisper base (int8, cpu)",
+  "language": "tr",
+  "mode": "lower",
+  "clips": 150,
+  "scored_clips": 150,
+  "empty_references": 0,
+  "normalized_wer_pct": 28.06,
+  "normalized_cer_pct": 7.76,
+  "length_ratio": 1.006,
+  "premature_cutoffs": 0,
+  "replacement_chars": 0,
+  "tr_detection_pct": 100.0,
+  "worst": [
+    {
+      "audio": "audio/test/10535511649972840884.wav",
+      "cer_pct": 40.7,
+      "ref": "bir gözlemci sokaklarında çetelerinin dolaşarak mağazaları yağmalamasıyla bişkekin bir anarşi durumuna saplandığını söyledi",
+      "hyp": "Bir gözlemci sokaklarında çetelerinin dolaşarak mazaları yağmalamasıyla bir çetelerinin dolaşarak mazaları yağmalamasıyla bir anarşı durumuna saplanlarını söyledi."
+    },
+    {
+      "audio": "audio/test/12806793864526178804.wav",
+      "cer_pct": 30.6,
+      "ref": "keçilerin ilk kez yaklaşık 10.000 yıl önce iranın zagros dağlarında evcilleştirildikleri tahmin edilmektedir",
+      "hyp": "Köçülerin ilk kez yaklaşık 10 bin yıl önce İranın zagrosluğularında Elcirli eşitler düğüklüğünü tahmin edilmek istersin"
+    },
+    {
+      "audio": "audio/test/12432056523393010952.wav",
+      "cer_pct": 27.0,
+      "ref": "bu geleneğe dair hristiyanlık dininin açıklamaları da var tabii ki ancak hristiyanlık öncesinde baharı ve doğurganlığı simgeleyen bir ritüel olma olasılığı var",
+      "hyp": "Bugün en iyi de hayır, Rüslânlı Pin'le açıklamalar da var tabii ki. Ancak Kıyırsızânlı Koyncisinde, Bahar'ı ve Doğurganlığı simgileyen bir rüter olma olasılığı var."
+    },
+    {
+      "audio": "audio/test/11446785038892875951.wav",
+      "cer_pct": 26.9,
+      "ref": "lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi",
+      "hyp": "Laka sink, şarkıcı, Roju, Kandalvo'nun eşliğinde, Çapban Vook bacını söyledi."
+    },
+    {
+      "audio": "audio/test/13175578265572316058.wav",
+      "cer_pct": 26.7,
+      "ref": "ms 400 dolaylarında lüksün merkezi olarak ün kazandı ve bu şöhreti yaklaşık ms 1100 yılına kadar sürdürdü",
+      "hyp": "Mîlattan sonra 400 dolaylarında lüksün merkezi olarak ön kazandı ve bu sohreti yaklaşık Mîlattan sonra 100 yılına kadar sürdürdü."
+    },
+    {
+      "audio": "audio/test/11832895795546081738.wav",
+      "cer_pct": 22.2,
+      "ref": "martelly dün dokuz üyeden oluşan yeni geçici seçim konseyi cep huzurunda and içti",
+      "hyp": "Martelli Dün 9.a.a yeni geçici seçim konseyi CIP huzurunda and içti."
+    },
+    {
+      "audio": "audio/test/10153339660659037735.wav",
+      "cer_pct": 22.1,
+      "ref": "apia samoanın başkentidir şehir upolu adasındadır ve 40.000in biraz altında bir nüfusa sahiptir",
+      "hyp": "Apiya Samoğan'ın başkanlılır. Şiir, upu alasındadır ve 40 binin biraz altında bir önüne fasa sahiptir."
+    },
+    {
+      "audio": "audio/test/10612660122923021939.wav",
+      "cer_pct": 22.0,
+      "ref": "çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir",
+      "hyp": "Çocuklar, İmmadan istismar ve hatta gazba kadar çok çizdi... ...değrenlılığı korucu bakıma yerleştirilir."
+    },
+    {
+      "audio": "audio/test/1184980191999088061.wav",
+      "cer_pct": 19.6,
+      "ref": "ayrıca bloglar öğrencilerin yazımını geliştirmeye yardımcı olabilir öğrenciler blog deneyimlerine genellikle özensiz dilbilgisi ve yazım hatalarıyla başlarken bir okuyucu kitlenin varlığı genellikle bunu değiştirir",
+      "hyp": "Hayırıca bu blocklar, öğrencilerinin yazımını geliştirmeye yardımcı olabilir. Örancılarla block değerliğiminle, genelikle özen siz dil bir iyisi ve yazım hataları ile başarken, bir okuyucuk hitlenin varlığı genelde bunu değiştirir."
+    },
+    {
+      "audio": "audio/test/12783538013527114529.wav",
+      "cer_pct": 17.6,
+      "ref": "blog yazma işbirliğine kapı aralayan ve öğrencilerin öğrenmeyi geleneksel okul müfredatının çok ötesine taşımaya teşvik eden bir araçtır",
+      "hyp": "Bilok yazma, iş birliğine kapağı aralayan ve öğrencilerin öğrenmeyi genel ekser okul bir freda attının çok hüküdüsüne taşımaya teşvik eden bir araştır."
+    },
+    {
+      "audio": "audio/test/10002518854052673247.wav",
+      "cer_pct": 17.6,
+      "ref": "romantizm goethe fichte ve schlegel gibi yazarlardan geçen geniş bir kültürel determinizm özelliği taşıyordu",
+      "hyp": "Romantiz'in göte, pikte veşle gelgi yazarlardan geçen geniş bir kültüral determinizin özelliği taşıyordu."
+    },
+    {
+      "audio": "audio/test/10477007908892261743.wav",
+      "cer_pct": 17.2,
+      "ref": "saint petersburg gemi seyahatleri şehirde zaman geçirmeyi de içerir turistik gemi yolcuları vize gereksinimlerinden muaftır şartları kontrol edin",
+      "hyp": "Seyint, Petersburg, gemi sayah etleri, şehirde zaman geçirmeyi de içirir. Turistik gemi olcuları, vize gereksinimlerinden muhafdır. Parantez içinde şartları kontrol edin."
+    },
+    {
+      "audio": "audio/test/12730590869719225025.wav",
+      "cer_pct": 17.2,
+      "ref": "haiti adalet ve demokrasi enstitüsü nepal bm barışı koruma birliğinin hastalığı farkına varmadan haitiye taşıdığını ileri süren bağımsız çalışmalara gönderme yaptı",
+      "hyp": "Hayeti, Adalet ve Demokrati, Estitüksür, Nepal, Birleşmiş Milletler, Barışı Koruma Birliğinin, hastalığı farkına varmadan, hayetiye taşıdığını ileri sürer, bağansız çalışmalara gönderme yaptı."
+    },
+    {
+      "audio": "audio/test/10624291443218471784.wav",
+      "cer_pct": 16.5,
+      "ref": "moldovanın başkenti kişinevdir ülkenin yerel dili rumencedir fakat yaygın olarak rusça kullanılmaktadır",
+      "hyp": "Molda olanın başkanti kişine evdir. Ülkenin yererdili rümencidir fakat yaygın olarak Ruscak kullanılmak derir."
+    },
+    {
+      "audio": "audio/test/132403207182880752.wav",
+      "cer_pct": 16.3,
+      "ref": "valilik binasının dışında bir bomba patladı",
+      "hyp": "Barlık günahının dışında bir bomba patladı."
+    },
+    {
+      "audio": "audio/test/10213509574977034508.wav",
+      "cer_pct": 16.2,
+      "ref": "bu oyunculara cihazı havada hareket ettirerek video oyunlarındaki hareket ve eylemleri kontrol etme imkanı sunacaktır",
+      "hyp": "Bu oyuncuları cihazı havada hareket ettirir. Videoyu inlardaki hareket ve eğlenleri kontrol imkanı sonunacaktır."
+    },
+    {
+      "audio": "audio/test/13299534738415912806.wav",
+      "cer_pct": 15.6,
+      "ref": "53 yaşındaki cuomo valiliğe bu yılın başında başladı ve geçtiiğimiz ay eşcinsel bireylerin evliliğini yasal hale getiren bir kanuna imza attı",
+      "hyp": "53 yaşındaki koğumu, Valle'ye bu yılın başında başladı ve geçtiğimiz ay, eştinsel birayla evliğinin yasa lali getiren bir kanına imza attı."
+    },
+    {
+      "audio": "audio/test/13193459968117591951.wav",
+      "cer_pct": 14.8,
+      "ref": "aslan sürüleri otuz civarında dişi ve yavruyla birlikte bir ila üç arasında değişen yetişkin akraba erkekten oluşur",
+      "hyp": "Aslan sürüleri 30 civarında dişi veya vuruyu ile birlikte 1 ile 3 arasında değişen yetişkin akraba erkekten oluşur."
+    },
+    {
+      "audio": "audio/test/10693256384443357560.wav",
+      "cer_pct": 14.6,
+      "ref": "moldovanın başkenti kişinevdir ülkenin yerel dili rumencedir fakat yaygın olarak rusça kullanılmaktadır",
+      "hyp": "Moldovan'ın başkenti kişine vidir, ülkenin yerel delir romancidir, fakat yaygın olarak kusçokullanım baktılır."
+    },
+    {
+      "audio": "audio/test/13285007217461040791.wav",
+      "cer_pct": 14.2,
+      "ref": "ancak tüberkülozlu insanlar grubunun tamamındaki xdr tb oranı hala düşük düzeyde toplam 330.000 kişiden 6.000ine güney afrikada belirli bir zamanda bulaştı",
+      "hyp": "Ancak Tübergh-i Lozlu insanlar grubunun tamamındaki 2 TLTB oranı hala düşüklü zehide. Toplam 330.000 kişiden 6.000 ne güne yaprı kadar bilirli bir zamanda bulaştı."
+    }
+  ]
+}

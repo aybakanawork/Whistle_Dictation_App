@@ -107,6 +107,8 @@ def main() -> None:
         for ch, cnt in fallback_chars.most_common():
             status = "COVERED by tokens.txt" if ch in added_tokens else "MISSING from tokens.txt!"
             print(f"  {ch!r} (U+{ord(ch):04X}) : {cnt} occurrences -> {status}")
+    if total_unk_tokens:
+        print("  WARNING: <unk> pieces detected; their source characters cannot be recovered.")
 
     unused_tokens = sorted(token for token in added_tokens if token not in transcript_chars)
     if unused_tokens:

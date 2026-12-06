@@ -1,0 +1,77 @@
+=== Evaluation Summary ===
+Weights        : <base whistle.cact>
+Language arg   : auto
+Clips          : 150
+Scored clips   : 150 (skipped empty references: 0)
+Normalized WER : 135.25%   (CER: 73.43%)  [mode=lower]
+Raw-reference WER: 134.32%   (CER: 78.29%)
+Mean TTFT (excluding first clip): 8554.9 ms
+Mean Decode    : 27.8 tok/s
+Detected 'tr'  : 0/150 (0.0%)
+Length ratio   : 1.100 (hyp 21611 / ref 19640 chars)
+Premature cuts : 6 clips (hyp < 0.5x ref with ref >= 30 chars)
+Replacement ch : 0 U+FFFD in raw hypotheses
+TR char counts in raw hypotheses: {'ğ': 0, 'ş': 0, 'ı': 0, 'ç': 3, 'ö': 15, 'ü': 47}
+Decomposed marks in raw hypotheses: {'U+0307': 0, 'U+0327': 0, 'U+0306': 0}
+
+=== Top 20 Worst Clips (by normalized WER) ===
+[audio/test/12045423256816168323.wav] WER=333.3% CER=208.0% lid=pl
+  REF: tüm unsurlar dikkate alındığında atalarımızın protein sorunlarını bugün savandaki şempanzelerle benzer şekilde çözmeleri bizi şaşırtmamalı
+  HYP: Tu mówią się, że w krótkiej oznaczeniu, że w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu, w krótkiej oznaczeniu.
+[audio/test/1184980191999088061.wav] WER=287.5% CER=141.6% lid=en
+  REF: ayrıca bloglar öğrencilerin yazımını geliştirmeye yardımcı olabilir öğrenciler blog deneyimlerine genellikle özensiz dilbilgisi ve yazım hatalarıyla başlarken bir okuyucu kitlenin varlığı genellikle bunu değiştirir
+  HYP: "I read your book, Clarke, or Angela Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezomana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana, Galicia Reni Yezo Mana.
+[audio/test/10535511649972840884.wav] WER=284.6% CER=96.7% lid=fr
+  REF: bir gözlemci sokaklarında çetelerinin dolaşarak mağazaları yağmalamasıyla bişkekin bir anarşi durumuna saplandığını söyledi
+  HYP: Pire gauze d'Angers, faut qu'avec la vendette, j'étais le nom de la charade, mais ça aurait eu un mal à ma sélection, puisqu'il y a une pierre à nager de rôme dans sa plainte, une seule idée.
+[audio/test/13213290455858218904.wav] WER=252.6% CER=165.4% lid=pl
+  REF: yüksek enlemlerde veya dağ geçitlerinde araç kullanacak olan herhangi bir kimse kar buz veya donma ihtimalini göz önünde bulundurmalıdır
+  HYP: Jak sygnał nam derde, wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, że wyjaśnić, ż
+[audio/test/12027768157528536575.wav] WER=228.6% CER=93.6% lid=fr
+  REF: çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir
+  HYP: Toujours tard, il m'a l'un ici de Smara, mais il y a un tard grâce à quatre trucs qui sont décès l'arrêt de l'aide, quand il y a une vacmaille à l'extrême.
+[audio/test/13201771079219919847.wav] WER=220.0% CER=118.1% lid=fr
+  REF: 1920lerde çoğu vatandaş ve ulusun egemen tavrı barışçılık ve izolasyondu
+  HYP: Pendant que ceux-ci ont mis l'argue, chaud ou attenda, je vais où, sont également tables, voire se récupérent des orations de.
+[audio/test/13482708715020153123.wav] WER=208.3% CER=117.9% lid=fr
+  REF: yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlığındadır
+  HYP: Il y a un cobour et qu'un travail avec les chocs est mischkélamétré, vous actez à la TIC, jusque l'amétré, quand on est en danger.
+[audio/test/11594938667960524728.wav] WER=200.0% CER=94.3% lid=fr
+  REF: duyuru trumpın türkiye cumhurbaşkanı recep tayyip erdoğan ile yaptığı telefon görüşmesinden sonra yapıldı
+  HYP: Dureux, Trump, Turquie et Doumboule voient ce qu'on téléville par exemple à l'origine. Il y a peu de téléphones que le juge President saurait au pouvoir.
+[audio/test/13192594714929687875.wav] WER=200.0% CER=79.3% lid=fr
+  REF: gezegenin nehirlerinden okyanuslara dökülen suyun tam yüzde 20si amazondan geliyor
+  HYP: Qu'est-ce qu'il y a ? N'est-ce qu'il y a ? N'est-ce qu'il y a ? N'est-ce qu'il y a ?
+[audio/test/13329516515408935834.wav] WER=197.4% CER=105.1% lid=pl
+  REF: dinozor tüylerinde kuş tüyü sapı adı verilen iyi gelişmiş bir sap olmadığı fakat çengeller ve çengelcikler gibi diğer tüy özellikleri bulunduğundan araştırmacılar kuş tüyü sapının muhtemelen bu özelliklerden daha sonra ortaya çıkan bir evrimsel gelişme olduğu sonucuna vardı
+  HYP: Wynozorczył je rynkę, kuszczył zapłady w Irlandii i jeżeliśmy śwież zapładł może fakat, cięga dla artywy, cięga dzi który błądą dądaną, ale środowiska dla kuszczył zapładą, mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię tam, że mówię t
+[audio/test/10660750621675264830.wav] WER=194.7% CER=101.7% lid=pl
+  REF: tibet meditasyonunun merkezi tanrı yogasıdır çeşitli tanrıların görselleştirilmesiyle enerji kanalları temizlenir çakralar aktif hale getirilir ve aydınlanma bilinci oluşturulur
+  HYP: Tibet, medytacją nun marquisy, tan rio residar. Czy się tytanią, którą jeszcze się nie zmienią? Jeszcze jeszcze się nie zmienią. Jeszcze jeszcze się nie zmienią. Czy jeszcze jeszcze się zmienią? Jeszcze jeszcze się zmienią. Jeszcze jeszcze się zmienią.
+[audio/test/13193459968117591951.wav] WER=194.1% CER=87.0% lid=fr
+  REF: aslan sürüleri otuz civarında dişi ve yavruyla birlikte bir ila üç arasında değişen yetişkin akraba erkekten oluşur
+  HYP: En cela, si vous le savez, au troisième arrêt de la déchaîne, pays avril à Bibliothèque Bir, il a eu une characée de la déchaîne Yetiskin à Kraba et à Kyktan en deux choses.
+[audio/test/12386070057721875715.wav] WER=190.9% CER=115.3% lid=fr
+  REF: sonuç olarak bir engelin üstesinden gelmek için beraber çalışılan bir kuruluşun süreci müşterilerin gereksinimlerine hizmet edecek yeni bir yenilikçi sürece öncü olabilir
+  HYP: Son nouveau l'arraque bien engagée entre les scénarios galmiques qui ont besoin d'un bâtiment sur le sujet, nous souhaitaient vérifier les scénarios galmiques qui ont besoin d'un bâtiment sur le sujet, nous souhaitaient vérifier les scénarios galmiques qui ont besoin d'un bâtiment.
+[audio/test/10760091089267409199.wav] WER=187.5% CER=78.4% lid=fr
+  REF: sahneler piramitlerin üzerine yansıtılır ve farklı piramitler aydınlatılır
+  HYP: Saint-Mélar, pilamite-t-elle une uselle néancellaire, les fracas de pilamite-néan-iden-néancellaire ?
+[audio/test/11725220502151423992.wav] WER=186.7% CER=92.9% lid=fr
+  REF: yirminci yüzyılda gerçekleştirilen araştırmalar iki farklı genetik varyasyon havuzu olduğunu göstermiştir gizli ve dışa vurulan
+  HYP: Il m'induise au dégât CPC de l'analyste rémunéré et qu'il faut accueillir une équipe d'alliation à vos ordres au niveau de l'analyste rémunéré. Qu'est-ce que vous voulez ?
+[audio/test/10770402786745665462.wav] WER=185.7% CER=79.7% lid=fr
+  REF: televizyon haberleri santralden yükselen beyaz dumanı gösteriyor
+  HYP: Télévision travaille les centrales d'un excellent baissement de mon agoste et du hoche.
+[audio/test/10612660122923021939.wav] WER=185.7% CER=70.6% lid=en
+  REF: çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir
+  HYP: "To Juglar?" "If Madan is to smile a very hot dog as Pakadad, Churchill is gonna end on a corruption by coming out of his trailer."
+[audio/test/1228876447420012394.wav] WER=183.3% CER=70.7% lid=fr
+  REF: internette yapılan düşman çevre rotası araması muhtemelen yerel bir şirketin adresini sağlayacaktır
+  HYP: Internet est pendant du chemin de cheveté de l'OTC à Ramassé, Murtha Malan et Radbir Chirketin entre les cinés sans réalité acteurs.
+[audio/test/10672808331401656242.wav] WER=181.2% CER=83.3% lid=en
+  REF: savaş sona erdikten sonra iki yıl geçmesiyle birlikte eski müttefikler artık düşmandı ve soğuk savaş başladı
+  HYP: So as soon as I had it done for, I killed each facilitator, as to mute the victoria, or out to Schwanda, they fought so as to wash other.
+[audio/test/12178176026184310828.wav] WER=180.0% CER=80.9% lid=de
+  REF: bazı atomların kararsız çekirdekleri vardır yani küçük bir müdahaleyle ya da hiç müdahale olmadan parçalanabilirler
+  HYP: Baser-Tonnen, Karas ist schickelt, der war durch Jahr nicht schickelt mit der Eile, ja da hieß mit der Eile, ohne dann parche er dann ein bisschen lächer.

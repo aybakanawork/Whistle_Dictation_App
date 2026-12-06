@@ -1,0 +1,195 @@
+{
+  "weights": "builds/slice0.cact",
+  "language": "tr",
+  "mode": "lower",
+  "clips": 20,
+  "scored_clips": 20,
+  "empty_references": 0,
+  "normalized_wer_pct": 0.0,
+  "normalized_cer_pct": 0.0,
+  "ref_chars": 2557,
+  "hyp_chars": 2557,
+  "length_ratio": 1.0,
+  "premature_cutoffs": 0,
+  "replacement_chars": 0,
+  "memorization_gate": "PASS",
+  "mean_ttft_ms": 343.9,
+  "mean_decode_tps": 90.2,
+  "tr_detection_pct": 100.0,
+  "model_size_mb": 27.99,
+  "tr_char_counts": {
+    "ğ": 21,
+    "ş": 28,
+    "ı": 95,
+    "ç": 23,
+    "ö": 14,
+    "ü": 58
+  },
+  "decomposed_marks": {
+    "U+0307": 0,
+    "U+0327": 0,
+    "U+0306": 0
+  },
+  "worst": [
+    {
+      "audio": "audio\\10005228519380753710.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "teknoloji çözümü sanal bir tur sunarak getirir öğrenciler müzedeki yapıları inceleyebilir bir akvaryumu ziyaret edebilir veya sınıfta otururken güzel sanat eserlerinin büyüsüne kapılabilir",
+      "hyp": "teknoloji çözümü sanal bir tur sunarak getirir öğrenciler müzedeki yapıları inceleyebilir bir akvaryumu ziyaret edebilir veya sınıfta otururken güzel sanat eserlerinin büyüsüne kapılabilir"
+    },
+    {
+      "audio": "audio\\1000847601644945595.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "japonlar en büyüğü honshu olan 7 000 civarında adaya sahiptir ki bu durum japonyayı yeryüzünün en büyük 7 adası yapıyor",
+      "hyp": "japonlar en büyüğü honshu olan 7 000 civarında adaya sahiptir ki bu durum japonyayı yeryüzünün en büyük 7 adası yapıyor"
+    },
+    {
+      "audio": "audio\\10013862322662606214.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "sonra lakkha singh bhajansın söylenmesinde liderliği ele aldı",
+      "hyp": "sonra lakkha singh bhajansın söylenmesinde liderliği ele aldı"
+    },
+    {
+      "audio": "audio\\10017444110191735282.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "bir alt kültürü ayrı olarak belirleyen nitelikler dilsel estetik dini politik cinsel coğrafi veya çeşitli faktörlerin bir kombinasyonu olabilir",
+      "hyp": "bir alt kültürü ayrı olarak belirleyen nitelikler dilsel estetik dini politik cinsel coğrafi veya çeşitli faktörlerin bir kombinasyonu olabilir"
+    },
+    {
+      "audio": "audio\\10037968623013233667.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "bazı eyerler özellikle de ingiliz eyerleri düşmekte olan bir binicinin geriye çekmesiyle üzengi derisinin eyerden düşmesine izin veren güvenlik çubukları bulunur",
+      "hyp": "bazı eyerler özellikle de ingiliz eyerleri düşmekte olan bir binicinin geriye çekmesiyle üzengi derisinin eyerden düşmesine izin veren güvenlik çubukları bulunur"
+    },
+    {
+      "audio": "audio\\10133249961902974299.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "11 dörtlük ve 2 altılık vurarak sadece 41 topta 70 run ile robin uthappa atışta en yüksek skoru elde etmiştir",
+      "hyp": "11 dörtlük ve 2 altılık vurarak sadece 41 topta 70 run ile robin uthappa atışta en yüksek skoru elde etmiştir"
+    },
+    {
+      "audio": "audio\\10141529968926149771.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır",
+      "hyp": "başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır"
+    },
+    {
+      "audio": "audio\\10144333365962086877.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "buzlanmış ve karlı yollarda sürtünme oldukça düşüktür ve kuru asfalt üzerindeymiş gibi araç sürmeniz mümkün değildir",
+      "hyp": "buzlanmış ve karlı yollarda sürtünme oldukça düşüktür ve kuru asfalt üzerindeymiş gibi araç sürmeniz mümkün değildir"
+    },
+    {
+      "audio": "audio\\10181952646791408076.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "kız kardeşimi ve arkadaşını kaybettim yolda insanların üzerlerinden atlayıp itip kaktığı tekerlekli sandalyeli iki engelli vardı dedi armand versace",
+      "hyp": "kız kardeşimi ve arkadaşını kaybettim yolda insanların üzerlerinden atlayıp itip kaktığı tekerlekli sandalyeli iki engelli vardı dedi armand versace"
+    },
+    {
+      "audio": "audio\\10255197201726068490.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır",
+      "hyp": "başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır"
+    },
+    {
+      "audio": "audio\\10347923851859109891.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "ileri sürülen fikirler başka yerlerdeki daha ayrıntılı bilgilere nazaran çoğunlukla üstünkörü genel ve fazla basitleştirilmiştir",
+      "hyp": "ileri sürülen fikirler başka yerlerdeki daha ayrıntılı bilgilere nazaran çoğunlukla üstünkörü genel ve fazla basitleştirilmiştir"
+    },
+    {
+      "audio": "audio\\10352214384215132128.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "en eleştirel kitle genelde öğrenciler olduğundan blog yazarları eleştiriden kaçınmak için yazısını geliştirmeye çalışır",
+      "hyp": "en eleştirel kitle genelde öğrenciler olduğundan blog yazarları eleştiriden kaçınmak için yazısını geliştirmeye çalışır"
+    },
+    {
+      "audio": "audio\\10491840155982290286.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "bilim insanları çarpışmanın çok büyük bir patlamaya neden olduğunu söylüyorlar",
+      "hyp": "bilim insanları çarpışmanın çok büyük bir patlamaya neden olduğunu söylüyorlar"
+    },
+    {
+      "audio": "audio\\10499604437837953465.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "bişkek sokaklarında güvenlik güçleri bulunmadığı için geniş çaplı yağmanın gece boyunca devam ettiği bildirildi",
+      "hyp": "bişkek sokaklarında güvenlik güçleri bulunmadığı için geniş çaplı yağmanın gece boyunca devam ettiği bildirildi"
+    },
+    {
+      "audio": "audio\\10509229732650122653.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "ürünlerimizin yüzde seksenlik bir bölümü orta amerika ülkelerindeki oranlar üzerinden vergilendirildi",
+      "hyp": "ürünlerimizin yüzde seksenlik bir bölümü orta amerika ülkelerindeki oranlar üzerinden vergilendirildi"
+    },
+    {
+      "audio": "audio\\10631721429274599277.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "kısa süre sonra çevik kuvvet ekipmanları giyen görevliler avluya girdi ve hükümlüleri biber gazıyla etkisiz hale getirdi",
+      "hyp": "kısa süre sonra çevik kuvvet ekipmanları giyen görevliler avluya girdi ve hükümlüleri biber gazıyla etkisiz hale getirdi"
+    },
+    {
+      "audio": "audio\\10637049050124429047.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "hava trafik kontrolcülerinin uçakları daha hassas bir şekilde saptamasına ve pilotlara daha doğru bilgi vermesine olanak tanımak için eski yer radarı tabanlı teknolojinin aksine uydu tabanlı teknolojiyi kullanır",
+      "hyp": "hava trafik kontrolcülerinin uçakları daha hassas bir şekilde saptamasına ve pilotlara daha doğru bilgi vermesine olanak tanımak için eski yer radarı tabanlı teknolojinin aksine uydu tabanlı teknolojiyi kullanır"
+    },
+    {
+      "audio": "audio\\10765197836662613481.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "mallorca mutfağı akdenizdeki benzer bölgelerde olduğu gibi ekmek sebze ve ete özellikle domuz etine dayalıdır ve bütün yemeklerde zeytinyağı kullanır",
+      "hyp": "mallorca mutfağı akdenizdeki benzer bölgelerde olduğu gibi ekmek sebze ve ete özellikle domuz etine dayalıdır ve bütün yemeklerde zeytinyağı kullanır"
+    },
+    {
+      "audio": "audio\\10801016342271436570.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "ancak işaretlerin çoğu yasalara göre ilk resmi dil olarak belirlendiği için yalnızca katalancadır",
+      "hyp": "ancak işaretlerin çoğu yasalara göre ilk resmi dil olarak belirlendiği için yalnızca katalancadır"
+    },
+    {
+      "audio": "audio\\10928752588294478876.wav",
+      "wer_pct": 0.0,
+      "cer_pct": 0.0,
+      "lid": "tr",
+      "ref": "yeni krallıktaki antik mısırlılar seleflerinin bıraktıkları anıtlara hayret içerisinde bakarlardı ve bu anıtlar o zamanlar bin yıldan daha eskiydi",
+      "hyp": "yeni krallıktaki antik mısırlılar seleflerinin bıraktıkları anıtlara hayret içerisinde bakarlardı ve bu anıtlar o zamanlar bin yıldan daha eskiydi"
+    }
+  ]
+}

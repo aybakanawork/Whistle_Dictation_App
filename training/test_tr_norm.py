@@ -29,6 +29,10 @@ class TurkishNormalizerTests(unittest.TestCase):
         self.assertEqual(normalize_text("Türkiye'nin başkenti", mode="cased"), "Türkiye'nin başkenti")
         self.assertEqual(normalize_text("dedi ‘merhaba’ ve", mode="cased"), "dedi merhaba ve")
 
+    def test_lower_mode_uses_language_specific_casing(self) -> None:
+        self.assertEqual(normalize_text("IŞIK", language="tr"), "ışık")
+        self.assertEqual(normalize_text("IŞIK", language="en"), "işik")
+
     def test_normalization_is_idempotent(self) -> None:
         cases = (
             "İstanbul'da",

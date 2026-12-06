@@ -1,0 +1,78 @@
+=== Evaluation Summary ===
+Weights        : builds/slice0.cact
+Language arg   : tr
+Clips          : 20
+Scored clips   : 20 (skipped empty references: 0)
+Normalized WER : 0.00%   (CER: 0.00%)  [mode=lower]
+Slice 0 memorization gate (<5% built-model WER): PASS
+Mean TTFT (excluding first clip): 343.9 ms
+Mean Decode    : 90.2 tok/s
+Detected 'tr'  : 20/20 (100.0%)
+Length ratio   : 1.000 (hyp 2557 / ref 2557 chars)
+Premature cuts : 0 clips (hyp < 0.5x ref with ref >= 30 chars)
+Replacement ch : 0 U+FFFD in raw hypotheses
+Model size     : 27.99 MB (builds\slice0.cact)
+TR char counts in raw hypotheses: {'ğ': 21, 'ş': 28, 'ı': 95, 'ç': 23, 'ö': 14, 'ü': 58}
+Decomposed marks in raw hypotheses: {'U+0307': 0, 'U+0327': 0, 'U+0306': 0}
+
+=== Top 20 Worst Clips (by normalized WER) ===
+[audio\10005228519380753710.wav] WER=0.0% CER=0.0% lid=tr
+  REF: teknoloji çözümü sanal bir tur sunarak getirir öğrenciler müzedeki yapıları inceleyebilir bir akvaryumu ziyaret edebilir veya sınıfta otururken güzel sanat eserlerinin büyüsüne kapılabilir
+  HYP: teknoloji çözümü sanal bir tur sunarak getirir öğrenciler müzedeki yapıları inceleyebilir bir akvaryumu ziyaret edebilir veya sınıfta otururken güzel sanat eserlerinin büyüsüne kapılabilir
+[audio\1000847601644945595.wav] WER=0.0% CER=0.0% lid=tr
+  REF: japonlar en büyüğü honshu olan 7 000 civarında adaya sahiptir ki bu durum japonyayı yeryüzünün en büyük 7 adası yapıyor
+  HYP: japonlar en büyüğü honshu olan 7 000 civarında adaya sahiptir ki bu durum japonyayı yeryüzünün en büyük 7 adası yapıyor
+[audio\10013862322662606214.wav] WER=0.0% CER=0.0% lid=tr
+  REF: sonra lakkha singh bhajansın söylenmesinde liderliği ele aldı
+  HYP: sonra lakkha singh bhajansın söylenmesinde liderliği ele aldı
+[audio\10017444110191735282.wav] WER=0.0% CER=0.0% lid=tr
+  REF: bir alt kültürü ayrı olarak belirleyen nitelikler dilsel estetik dini politik cinsel coğrafi veya çeşitli faktörlerin bir kombinasyonu olabilir
+  HYP: bir alt kültürü ayrı olarak belirleyen nitelikler dilsel estetik dini politik cinsel coğrafi veya çeşitli faktörlerin bir kombinasyonu olabilir
+[audio\10037968623013233667.wav] WER=0.0% CER=0.0% lid=tr
+  REF: bazı eyerler özellikle de ingiliz eyerleri düşmekte olan bir binicinin geriye çekmesiyle üzengi derisinin eyerden düşmesine izin veren güvenlik çubukları bulunur
+  HYP: bazı eyerler özellikle de ingiliz eyerleri düşmekte olan bir binicinin geriye çekmesiyle üzengi derisinin eyerden düşmesine izin veren güvenlik çubukları bulunur
+[audio\10133249961902974299.wav] WER=0.0% CER=0.0% lid=tr
+  REF: 11 dörtlük ve 2 altılık vurarak sadece 41 topta 70 run ile robin uthappa atışta en yüksek skoru elde etmiştir
+  HYP: 11 dörtlük ve 2 altılık vurarak sadece 41 topta 70 run ile robin uthappa atışta en yüksek skoru elde etmiştir
+[audio\10141529968926149771.wav] WER=0.0% CER=0.0% lid=tr
+  REF: başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır
+  HYP: başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır
+[audio\10144333365962086877.wav] WER=0.0% CER=0.0% lid=tr
+  REF: buzlanmış ve karlı yollarda sürtünme oldukça düşüktür ve kuru asfalt üzerindeymiş gibi araç sürmeniz mümkün değildir
+  HYP: buzlanmış ve karlı yollarda sürtünme oldukça düşüktür ve kuru asfalt üzerindeymiş gibi araç sürmeniz mümkün değildir
+[audio\10181952646791408076.wav] WER=0.0% CER=0.0% lid=tr
+  REF: kız kardeşimi ve arkadaşını kaybettim yolda insanların üzerlerinden atlayıp itip kaktığı tekerlekli sandalyeli iki engelli vardı dedi armand versace
+  HYP: kız kardeşimi ve arkadaşını kaybettim yolda insanların üzerlerinden atlayıp itip kaktığı tekerlekli sandalyeli iki engelli vardı dedi armand versace
+[audio\10255197201726068490.wav] WER=0.0% CER=0.0% lid=tr
+  REF: başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır
+  HYP: başlıca yerel birasınumber onedır çok karmaşık bir bira olmasa da hoş ve ferahlatıcıdır diğer yerel birasının adı da manta dır
+[audio\10347923851859109891.wav] WER=0.0% CER=0.0% lid=tr
+  REF: ileri sürülen fikirler başka yerlerdeki daha ayrıntılı bilgilere nazaran çoğunlukla üstünkörü genel ve fazla basitleştirilmiştir
+  HYP: ileri sürülen fikirler başka yerlerdeki daha ayrıntılı bilgilere nazaran çoğunlukla üstünkörü genel ve fazla basitleştirilmiştir
+[audio\10352214384215132128.wav] WER=0.0% CER=0.0% lid=tr
+  REF: en eleştirel kitle genelde öğrenciler olduğundan blog yazarları eleştiriden kaçınmak için yazısını geliştirmeye çalışır
+  HYP: en eleştirel kitle genelde öğrenciler olduğundan blog yazarları eleştiriden kaçınmak için yazısını geliştirmeye çalışır
+[audio\10491840155982290286.wav] WER=0.0% CER=0.0% lid=tr
+  REF: bilim insanları çarpışmanın çok büyük bir patlamaya neden olduğunu söylüyorlar
+  HYP: bilim insanları çarpışmanın çok büyük bir patlamaya neden olduğunu söylüyorlar
+[audio\10499604437837953465.wav] WER=0.0% CER=0.0% lid=tr
+  REF: bişkek sokaklarında güvenlik güçleri bulunmadığı için geniş çaplı yağmanın gece boyunca devam ettiği bildirildi
+  HYP: bişkek sokaklarında güvenlik güçleri bulunmadığı için geniş çaplı yağmanın gece boyunca devam ettiği bildirildi
+[audio\10509229732650122653.wav] WER=0.0% CER=0.0% lid=tr
+  REF: ürünlerimizin yüzde seksenlik bir bölümü orta amerika ülkelerindeki oranlar üzerinden vergilendirildi
+  HYP: ürünlerimizin yüzde seksenlik bir bölümü orta amerika ülkelerindeki oranlar üzerinden vergilendirildi
+[audio\10631721429274599277.wav] WER=0.0% CER=0.0% lid=tr
+  REF: kısa süre sonra çevik kuvvet ekipmanları giyen görevliler avluya girdi ve hükümlüleri biber gazıyla etkisiz hale getirdi
+  HYP: kısa süre sonra çevik kuvvet ekipmanları giyen görevliler avluya girdi ve hükümlüleri biber gazıyla etkisiz hale getirdi
+[audio\10637049050124429047.wav] WER=0.0% CER=0.0% lid=tr
+  REF: hava trafik kontrolcülerinin uçakları daha hassas bir şekilde saptamasına ve pilotlara daha doğru bilgi vermesine olanak tanımak için eski yer radarı tabanlı teknolojinin aksine uydu tabanlı teknolojiyi kullanır
+  HYP: hava trafik kontrolcülerinin uçakları daha hassas bir şekilde saptamasına ve pilotlara daha doğru bilgi vermesine olanak tanımak için eski yer radarı tabanlı teknolojinin aksine uydu tabanlı teknolojiyi kullanır
+[audio\10765197836662613481.wav] WER=0.0% CER=0.0% lid=tr
+  REF: mallorca mutfağı akdenizdeki benzer bölgelerde olduğu gibi ekmek sebze ve ete özellikle domuz etine dayalıdır ve bütün yemeklerde zeytinyağı kullanır
+  HYP: mallorca mutfağı akdenizdeki benzer bölgelerde olduğu gibi ekmek sebze ve ete özellikle domuz etine dayalıdır ve bütün yemeklerde zeytinyağı kullanır
+[audio\10801016342271436570.wav] WER=0.0% CER=0.0% lid=tr
+  REF: ancak işaretlerin çoğu yasalara göre ilk resmi dil olarak belirlendiği için yalnızca katalancadır
+  HYP: ancak işaretlerin çoğu yasalara göre ilk resmi dil olarak belirlendiği için yalnızca katalancadır
+[audio\10928752588294478876.wav] WER=0.0% CER=0.0% lid=tr
+  REF: yeni krallıktaki antik mısırlılar seleflerinin bıraktıkları anıtlara hayret içerisinde bakarlardı ve bu anıtlar o zamanlar bin yıldan daha eskiydi
+  HYP: yeni krallıktaki antik mısırlılar seleflerinin bıraktıkları anıtlara hayret içerisinde bakarlardı ve bu anıtlar o zamanlar bin yıldan daha eskiydi

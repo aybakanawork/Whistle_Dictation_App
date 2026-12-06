@@ -24,9 +24,9 @@ def turkish_lower(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
-def normalize_text(text: str, mode: str = "lower") -> str:
+def normalize_text(text: str, mode: str = "lower", language: str = "tr") -> str:
     """
-    Canonical Turkish ASR normalizer.
+    Canonical ASR normalizer with Turkish casing when language is Turkish.
 
     Rules (written once, applied identically to data prep and eval):
       1. Unicode NFC + clean zero-width / non-breaking whitespace.
@@ -39,7 +39,8 @@ def normalize_text(text: str, mode: str = "lower") -> str:
          - Remove suffix apostrophes (`Türkiye'nin` -> `türkiyenin`, `1923'te`
            -> `1923te`); turn quote marks into spaces.
          - Replace word separators (`-`, `/`) with spaces, strip punctuation.
-         - Apply Turkish-aware lowercase (`İ->i`, `I->ı`).
+         - Apply Turkish-aware lowercase for Turkish (`İ->i`, `I->ı`);
+           use Unicode lowercase for other languages.
       5. Mode `cased` (Option B):
          - Keep attached ASCII apostrophes (`Türkiye'nin`, `1923'te`), turn quote
            marks into spaces, and retain standard Turkish sentence punctuation.
@@ -58,7 +59,11 @@ def normalize_text(text: str, mode: str = "lower") -> str:
         text = text.replace("'", " ")
         text = _SEP_TO_SPACE_RE.sub(" ", text)
         text = _PUNCT_LOWER_RE.sub(" ", text)
-        text = turkish_lower(text)
+        language_code = language.lower().strip()
+        if language_code.startswith("tr") or language_code == "<|tr|>":
+            text = turkish_lower(text)
+        else:
+            text = unicodedata.normalize("NFC", text.lower())
     elif mode == "cased":
         text = re.sub(r"(?<!\w)'|'(?!\w)", " ", text)
         text = _EXOTIC_CASED_RE.sub(" ", text)

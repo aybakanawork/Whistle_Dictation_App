@@ -37,8 +37,7 @@ Here is a practical, phased plan to take **Whistle** from zero to a working, ben
 2. **Install dependencies (Python 3.10–3.12):**
    ```bash
    # Choose ONE depending on hardware:
-   pip install -U "cactus-compute[train,gpu]"    # NVIDIA CUDA
-   pip install -U "cactus-compute[train,metal]"  # Apple Silicon
+   pip install -U "cactus-compute[train]"  # CPU
 
    # Audio, dataset download, and WER/CER evaluation tools:
    pip install soundfile huggingface_hub datasets jiwer tqdm
@@ -59,7 +58,7 @@ Start with **`google/fleurs` (`tr_tr`)** so you can test the entire training →
 2. **Preprocess & normalize (`prepare_fleurs_slice0.py`):**
    * Extract audio and resample/verify as **16 kHz mono WAV** (recommended so training doesn't resample on the fly).
    * Filter out any clip `> 30.0s` or `< 0.2s`.
-   * Use shared `tr_norm.py` for NFC and Turkish-aware casing in both preparation and evaluation.
+   * Use shared `tr_norm.py` for NFC and language-aware casing in both preparation and evaluation; English rows use regular Unicode lowercase instead of Turkish `I → ı`.
    * Slice 0 excludes and reports clips with digits rather than silently mixing digit transcriptions with spoken-out numbers. Numeric spelling/expansion remains an explicit future policy decision.
    * Write `data/fleurs/{train,validation,test}.jsonl` in Cactus format:
      ```json

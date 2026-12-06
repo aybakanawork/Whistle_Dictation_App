@@ -1,0 +1,80 @@
+=== Evaluation Summary ===
+Weights        : builds/slice1_baseline.cact
+Language arg   : tr
+Clips          : 742
+Scored clips   : 742 (skipped empty references: 0)
+Normalized WER : 45.82%   (CER: 13.00%)  [mode=lower]
+Raw-reference WER: 60.05%   (CER: 16.68%)
+Finetune greedy WER: 50.10%
+Built minus greedy : -4.28 percentage points
+Mean TTFT (excluding first clip): 508.7 ms
+Mean Decode    : 59.5 tok/s
+Detected 'tr'  : 742/742 (100.0%)
+Length ratio   : 1.005 (hyp 96244 / ref 95720 chars)
+Premature cuts : 1 clips (hyp < 0.5x ref with ref >= 30 chars)
+Replacement ch : 0 U+FFFD in raw hypotheses
+Model size     : 27.99 MB (builds\slice1_baseline.cact)
+TR char counts in raw hypotheses: {'ğ': 827, 'ş': 1267, 'ı': 4100, 'ç': 863, 'ö': 567, 'ü': 1552}
+Decomposed marks in raw hypotheses: {'U+0307': 0, 'U+0327': 0, 'U+0306': 0}
+
+=== Top 20 Worst Clips (by normalized WER) ===
+[audio/test/9137960629485773774.wav] WER=240.0% CER=159.4% lid=tr
+  REF: blogların uygun kullanımı öğrencilerin daha analitik ve eleştirel olmalarını sağlayabilir öğrenciler internet materyallerine aktif olarak tepki vererek başkalarının yazıları bağlamında konumlarını ve belirli konularda kendi bakış açılarını belirleyebilir oravec 2002
+  HYP: bu lokların uygun kullanımı öğrencilerin daha analatik ve heleştirel olmalarını sağlayabilir öğrenciler internet materyalilerine aktif olarak tipkibleri rek başkanarının yazıları bağlamında konumlarını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bilill
+[audio/test/10147164563742619338.wav] WER=116.7% CER=20.0% lid=tr
+  REF: güreşçi arkadaşları da lunaya saygılarını sundular
+  HYP: güre içti arka taşları dalun ayas haygalarını sundular
+[audio/test/16009002066458451578.wav] WER=114.3% CER=34.0% lid=tr
+  REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+  HYP: r olan doğumen doza emonalta tüfeyli turistleri atış açtı
+[audio/test/6287505816645827074.wav] WER=114.3% CER=34.0% lid=tr
+  REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+  HYP: roğlan domandoza emon altı tüfe ile turistleri açış açtı
+[audio/test/9394144658822050352.wav] WER=109.1% CER=23.2% lid=tr
+  REF: japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi
+  HYP: japon yönün nükler aran sına göre tesiste radio aktiv sezcün ve iyi ödün tespl dedildi
+[audio/test/5146096610952736525.wav] WER=100.0% CER=19.3% lid=tr
+  REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+  HYP: baş komiser chandra şek har solanki sanınmaki meye yüzcünü gizdirek çıktığınız öyledi
+[audio/test/9443279441624427239.wav] WER=100.0% CER=19.3% lid=tr
+  REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+  HYP: baş komiser çandra sek har solanki samının maktimeye yüzünü cizliyerek çıktığınısınıydi
+[audio/test/1902201152199714246.wav] WER=94.1% CER=36.2% lid=tr
+  REF: kadınların oturma grubundaki 4 kayakçı koşularını tamamlayamadı ve dev slalomdaki toplam 117 kayakçının 45i yarışta yer alamadı
+  HYP: kadımların oturma grumundaki dört kayak çük koşullarını tamamlaya madığı madığı bedev slalomdaki toplam yüzongiye de kayakçının kırk beşi yarıştığı yaralamadı
+[audio/test/12027768157528536575.wav] WER=92.9% CER=26.6% lid=tr
+  REF: çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir
+  HYP: turputar imvalen istis mara ve gehadda gazbakadar çok çişitli sevirlardan dolayı korucu bakımı yerleştir edilir
+[audio/test/2919279841634348871.wav] WER=90.9% CER=12.9% lid=tr
+  REF: liggins hastanede çalışmaktayken işten arta kalan zamanda prematüre doğumu incelemeye başladı
+  HYP: ligins hastan de çalışmakta agen işten harta kalan zaman da kıramlatüre doğumu incenlemeye başladı
+[audio/test/11446785038892875951.wav] WER=90.0% CER=30.8% lid=tr
+  REF: lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi
+  HYP: lakasıyınk çarkıcı rajou kandel olan işliğinde çapbank bu bajanı söyledi
+[audio/test/13192594714929687875.wav] WER=90.0% CER=18.3% lid=tr
+  REF: gezegenin nehirlerinden okyanuslara dökülen suyun tam yüzde 20si amazondan geliyor
+  HYP: gize yenin nehirlerinden odk yanuslara döklen suyun tam yüzde yirmisi amaz olan giliyor
+[audio/test/14629699940852218879.wav] WER=90.0% CER=15.9% lid=tr
+  REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+  HYP: baş komiser chandra sek har solanki sandonun mahkemayı yüzün gizliyerek çıktığını soyridi
+[audio/test/1769159075613236297.wav] WER=88.9% CER=37.3% lid=tr
+  REF: araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı
+  HYP: araç aynı güntalk riven on iki sıbır gttmd kaza yerinde kallırılı
+[audio/test/7737199873163370997.wav] WER=87.5% CER=41.2% lid=tr
+  REF: erkekler ayakta super g yi avustralyalı mitchell gourley on birinci sırada bitirdi çek yarışmacı oldrich jelinek erkekler oturarak super g de on altıncı bitirdi
+  HYP: algikler ayata superjii avustralyalmikal golayı 11 sırıdıbtırı çek yarışmacı ulfuç gelenek alkikler oturarak spacidi 16 gülbitirildi
+[audio/test/15182004746603886788.wav] WER=85.7% CER=44.4% lid=tr
+  REF: itfaiye ekipleri sonunda yangını gece 11:35te söndürdü
+  HYP: itfaiyekleri sonunda yangını gece on gürotuzu beşte sonundurdu
+[audio/test/16673229312040116612.wav] WER=85.7% CER=32.0% lid=tr
+  REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+  HYP: rolando memduza emun altı tüfeyli turistleri atişaçtı
+[audio/test/16759922620181283289.wav] WER=85.7% CER=29.7% lid=tr
+  REF: televizyon haberleri santralden yükselen beyaz dumanı gösteriyor
+  HYP: elevizzona berleri santırırdığın küçlerin veya durmanı gösteriyor
+[audio/test/4861115531551101322.wav] WER=85.7% CER=27.4% lid=tr
+  REF: söylentileri siyasi gevezelik ve aptallık olarak değerlendirdi
+  HYP: soylanteleri siyarsi gibi zelik ve abtallık olarak mikteyerlandırdı
+[audio/test/15571324764093859940.wav] WER=85.0% CER=23.3% lid=tr
+  REF: huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor
+  HYP: hüyun istifa ettire kabine de yerinin millet becili ed devgetirirlecek devi boşaltır ekonomi bakanık oltulunu millet becilin normal landığı alması bekleniyor

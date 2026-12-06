@@ -1,0 +1,198 @@
+{
+  "weights": "builds/slice1_baseline.cact",
+  "language": "tr",
+  "mode": "lower",
+  "clips": 742,
+  "scored_clips": 742,
+  "empty_references": 0,
+  "normalized_wer_pct": 45.82,
+  "normalized_cer_pct": 13.0,
+  "ref_chars": 95720,
+  "hyp_chars": 96244,
+  "length_ratio": 1.005,
+  "premature_cutoffs": 1,
+  "replacement_chars": 0,
+  "raw_reference_wer_pct": 60.05,
+  "raw_reference_cer_pct": 16.68,
+  "finetune_greedy_wer_pct": 50.1,
+  "built_minus_greedy_pp": -4.28,
+  "mean_ttft_ms": 508.7,
+  "mean_decode_tps": 59.5,
+  "tr_detection_pct": 100.0,
+  "model_size_mb": 27.99,
+  "tr_char_counts": {
+    "ğ": 827,
+    "ş": 1267,
+    "ı": 4100,
+    "ç": 863,
+    "ö": 567,
+    "ü": 1552
+  },
+  "decomposed_marks": {
+    "U+0307": 0,
+    "U+0327": 0,
+    "U+0306": 0
+  },
+  "worst": [
+    {
+      "audio": "audio/test/9137960629485773774.wav",
+      "wer_pct": 240.0,
+      "cer_pct": 159.4,
+      "lid": "tr",
+      "ref": "blogların uygun kullanımı öğrencilerin daha analitik ve eleştirel olmalarını sağlayabilir öğrenciler internet materyallerine aktif olarak tepki vererek başkalarının yazıları bağlamında konumlarını ve belirli konularda kendi bakış açılarını belirleyebilir oravec 2002",
+      "hyp": "bu lokların uygun kullanımı öğrencilerin daha analatik ve heleştirel olmalarını sağlayabilir öğrenciler internet materyalilerine aktif olarak tipkibleri rek başkanarının yazıları bağlamında konumlarını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bililli konularını ve bilill"
+    },
+    {
+      "audio": "audio/test/10147164563742619338.wav",
+      "wer_pct": 116.7,
+      "cer_pct": 20.0,
+      "lid": "tr",
+      "ref": "güreşçi arkadaşları da lunaya saygılarını sundular",
+      "hyp": "güre içti arka taşları dalun ayas haygalarını sundular"
+    },
+    {
+      "audio": "audio/test/16009002066458451578.wav",
+      "wer_pct": 114.3,
+      "cer_pct": 34.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "r olan doğumen doza emonalta tüfeyli turistleri atış açtı"
+    },
+    {
+      "audio": "audio/test/6287505816645827074.wav",
+      "wer_pct": 114.3,
+      "cer_pct": 34.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "roğlan domandoza emon altı tüfe ile turistleri açış açtı"
+    },
+    {
+      "audio": "audio/test/9394144658822050352.wav",
+      "wer_pct": 109.1,
+      "cer_pct": 23.2,
+      "lid": "tr",
+      "ref": "japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi",
+      "hyp": "japon yönün nükler aran sına göre tesiste radio aktiv sezcün ve iyi ödün tespl dedildi"
+    },
+    {
+      "audio": "audio/test/5146096610952736525.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 19.3,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser chandra şek har solanki sanınmaki meye yüzcünü gizdirek çıktığınız öyledi"
+    },
+    {
+      "audio": "audio/test/9443279441624427239.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 19.3,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser çandra sek har solanki samının maktimeye yüzünü cizliyerek çıktığınısınıydi"
+    },
+    {
+      "audio": "audio/test/1902201152199714246.wav",
+      "wer_pct": 94.1,
+      "cer_pct": 36.2,
+      "lid": "tr",
+      "ref": "kadınların oturma grubundaki 4 kayakçı koşularını tamamlayamadı ve dev slalomdaki toplam 117 kayakçının 45i yarışta yer alamadı",
+      "hyp": "kadımların oturma grumundaki dört kayak çük koşullarını tamamlaya madığı madığı bedev slalomdaki toplam yüzongiye de kayakçının kırk beşi yarıştığı yaralamadı"
+    },
+    {
+      "audio": "audio/test/12027768157528536575.wav",
+      "wer_pct": 92.9,
+      "cer_pct": 26.6,
+      "lid": "tr",
+      "ref": "çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerden dolayı koruyucu bakıma yerleştirilir",
+      "hyp": "turputar imvalen istis mara ve gehadda gazbakadar çok çişitli sevirlardan dolayı korucu bakımı yerleştir edilir"
+    },
+    {
+      "audio": "audio/test/2919279841634348871.wav",
+      "wer_pct": 90.9,
+      "cer_pct": 12.9,
+      "lid": "tr",
+      "ref": "liggins hastanede çalışmaktayken işten arta kalan zamanda prematüre doğumu incelemeye başladı",
+      "hyp": "ligins hastan de çalışmakta agen işten harta kalan zaman da kıramlatüre doğumu incenlemeye başladı"
+    },
+    {
+      "audio": "audio/test/11446785038892875951.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 30.8,
+      "lid": "tr",
+      "ref": "lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi",
+      "hyp": "lakasıyınk çarkıcı rajou kandel olan işliğinde çapbank bu bajanı söyledi"
+    },
+    {
+      "audio": "audio/test/13192594714929687875.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 18.3,
+      "lid": "tr",
+      "ref": "gezegenin nehirlerinden okyanuslara dökülen suyun tam yüzde 20si amazondan geliyor",
+      "hyp": "gize yenin nehirlerinden odk yanuslara döklen suyun tam yüzde yirmisi amaz olan giliyor"
+    },
+    {
+      "audio": "audio/test/14629699940852218879.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 15.9,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser chandra sek har solanki sandonun mahkemayı yüzün gizliyerek çıktığını soyridi"
+    },
+    {
+      "audio": "audio/test/1769159075613236297.wav",
+      "wer_pct": 88.9,
+      "cer_pct": 37.3,
+      "lid": "tr",
+      "ref": "araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı",
+      "hyp": "araç aynı güntalk riven on iki sıbır gttmd kaza yerinde kallırılı"
+    },
+    {
+      "audio": "audio/test/7737199873163370997.wav",
+      "wer_pct": 87.5,
+      "cer_pct": 41.2,
+      "lid": "tr",
+      "ref": "erkekler ayakta super g yi avustralyalı mitchell gourley on birinci sırada bitirdi çek yarışmacı oldrich jelinek erkekler oturarak super g de on altıncı bitirdi",
+      "hyp": "algikler ayata superjii avustralyalmikal golayı 11 sırıdıbtırı çek yarışmacı ulfuç gelenek alkikler oturarak spacidi 16 gülbitirildi"
+    },
+    {
+      "audio": "audio/test/15182004746603886788.wav",
+      "wer_pct": 85.7,
+      "cer_pct": 44.4,
+      "lid": "tr",
+      "ref": "itfaiye ekipleri sonunda yangını gece 11:35te söndürdü",
+      "hyp": "itfaiyekleri sonunda yangını gece on gürotuzu beşte sonundurdu"
+    },
+    {
+      "audio": "audio/test/16673229312040116612.wav",
+      "wer_pct": 85.7,
+      "cer_pct": 32.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "rolando memduza emun altı tüfeyli turistleri atişaçtı"
+    },
+    {
+      "audio": "audio/test/16759922620181283289.wav",
+      "wer_pct": 85.7,
+      "cer_pct": 29.7,
+      "lid": "tr",
+      "ref": "televizyon haberleri santralden yükselen beyaz dumanı gösteriyor",
+      "hyp": "elevizzona berleri santırırdığın küçlerin veya durmanı gösteriyor"
+    },
+    {
+      "audio": "audio/test/4861115531551101322.wav",
+      "wer_pct": 85.7,
+      "cer_pct": 27.4,
+      "lid": "tr",
+      "ref": "söylentileri siyasi gevezelik ve aptallık olarak değerlendirdi",
+      "hyp": "soylanteleri siyarsi gibi zelik ve abtallık olarak mikteyerlandırdı"
+    },
+    {
+      "audio": "audio/test/15571324764093859940.wav",
+      "wer_pct": 85.0,
+      "cer_pct": 23.3,
+      "lid": "tr",
+      "ref": "huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor",
+      "hyp": "hüyun istifa ettire kabine de yerinin millet becili ed devgetirirlecek devi boşaltır ekonomi bakanık oltulunu millet becilin normal landığı alması bekleniyor"
+    }
+  ]
+}
