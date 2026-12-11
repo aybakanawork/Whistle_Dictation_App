@@ -11,7 +11,11 @@ const HOTKEY: &str = "Alt+Space";
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -137,23 +141,50 @@ fn validate_whistle_wav(fmt: &WavFormat) -> Result<(), String> {
     ))
 }
 
+pub(crate) enum WhistleError {
+    Cancelled,
+    Failed(String),
+}
+
+fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut reader) = pipe {
+            let _ = reader.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
 /// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
-/// Shared by the fixture and file commands. Blocking: call from spawn_blocking.
-fn run_whistle(
+/// Shared by the fixture, file, and live commands. Blocking: call from a worker thread.
+pub(crate) fn run_whistle_cancellable(
     audio: &Path,
     language: Option<&str>,
     threads: Option<u32>,
     allow_commas: bool,
-) -> Result<TranscriptResult, String> {
+    active_child: Option<&Mutex<Option<Child>>>,
+    cancel: Option<&AtomicBool>,
+) -> Result<TranscriptResult, WhistleError> {
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err(WhistleError::Cancelled);
+    }
     if let Some(lang) = language {
         if !WHISTLE_LANGUAGES.contains(&lang) {
-            return Err(format!("Unsupported language code: {lang}."));
+            return Err(WhistleError::Failed(format!(
+                "Unsupported language code: {lang}."
+            )));
         }
     }
 
     let vendor = Path::new(VENDOR_DIR);
     let mut cmd = Command::new(vendor.join("cactus.exe"));
-    cmd.arg("--model").arg(vendor.join("whistle.cact")).arg("--audio").arg(audio);
+    cmd.arg("--model")
+        .arg(vendor.join("whistle.cact"))
+        .arg("--audio")
+        .arg(audio)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(lang) = language {
         cmd.arg("--audio-language").arg(lang);
     }
@@ -167,19 +198,93 @@ fn run_whistle(
         cmd.creation_flags(0x0800_0000);
     }
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("failed to start cactus.exe: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| WhistleError::Failed(format!("failed to start cactus.exe: {e}")))?;
+    let stdout_handle = read_pipe(child.stdout.take());
+    let stderr_handle = read_pipe(child.stderr.take());
 
-    let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let status = if let Some(slot_mutex) = active_child {
+        {
+            let mut slot = slot_mutex
+                .lock()
+                .map_err(|_| WhistleError::Failed("active child lock poisoned".to_string()))?;
+            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(WhistleError::Cancelled);
+            }
+            *slot = Some(child);
+        }
 
-    if !out.status.success() {
-        return Err(format!("cactus.exe exited with {}\n{stderr}", out.status));
+        loop {
+            let outcome = {
+                let mut slot = slot_mutex
+                    .lock()
+                    .map_err(|_| WhistleError::Failed("active child lock poisoned".to_string()))?;
+                match slot.as_mut() {
+                    Some(c) => match c.try_wait() {
+                        Ok(Some(st)) => {
+                            *slot = None;
+                            Some(Ok(st))
+                        }
+                        Ok(None) => {
+                            if cancel.is_some_and(|c_flag| c_flag.load(Ordering::SeqCst)) {
+                                let _ = c.kill();
+                                let _ = c.wait();
+                                *slot = None;
+                                Some(Err(WhistleError::Cancelled))
+                            } else {
+                                None
+                            }
+                        }
+                        Err(e) => {
+                            *slot = None;
+                            Some(Err(WhistleError::Failed(format!(
+                                "failed waiting for cactus.exe: {e}"
+                            ))))
+                        }
+                    },
+                    None => Some(Err(WhistleError::Cancelled)),
+                }
+            };
+            match outcome {
+                Some(Ok(st)) => break st,
+                Some(Err(err)) => {
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(err);
+                }
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    } else {
+        child
+            .wait()
+            .map_err(|e| WhistleError::Failed(format!("failed waiting for cactus.exe: {e}")))?
+    };
+
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+
+    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+        return Err(WhistleError::Cancelled);
     }
 
-    let parsed: RunnerOutput = serde_json::from_str(&raw)
-        .map_err(|e| format!("could not parse cactus.exe output: {e}\n{raw}"))?;
+    let raw = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+
+    if !status.success() {
+        return Err(WhistleError::Failed(format!(
+            "cactus.exe exited with {status}\n{stderr}"
+        )));
+    }
+
+    let parsed: RunnerOutput = serde_json::from_str(&raw).map_err(|e| {
+        WhistleError::Failed(format!("could not parse cactus.exe output: {e}\n{raw}"))
+    })?;
 
     Ok(TranscriptResult {
         text: sanitize_transcript_text(parsed.text.trim(), allow_commas),
@@ -190,6 +295,21 @@ fn run_whistle(
         raw,
         stderr,
     })
+}
+
+/// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
+/// Shared by the fixture and file commands. Blocking: call from spawn_blocking.
+fn run_whistle(
+    audio: &Path,
+    language: Option<&str>,
+    threads: Option<u32>,
+    allow_commas: bool,
+) -> Result<TranscriptResult, String> {
+    match run_whistle_cancellable(audio, language, threads, allow_commas, None, None) {
+        Ok(res) => Ok(res),
+        Err(WhistleError::Cancelled) => Err("cactus.exe run was cancelled.".to_string()),
+        Err(WhistleError::Failed(msg)) => Err(msg),
+    }
 }
 
 /// Runs the Cactus native runner on the fixture clip.
@@ -252,6 +372,7 @@ pub fn run() {
             hotkey_error,
             live::live_start,
             live::live_stop,
+            live::live_is_running,
             live::live_debug_config,
             live::live_set_debug_audio,
             live::live_debug_files,

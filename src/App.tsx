@@ -283,6 +283,12 @@ function App() {
     invoke<boolean>("live_commas_config")
       .then(setAllowCommas)
       .catch((err) => setError(errorText(err)));
+    invoke<boolean>("live_is_running")
+      .then((running) => {
+        setLive(running);
+        if (!running) setVad("silence");
+      })
+      .catch((err) => setError(errorText(err)));
   }, []);
 
   async function chooseDestination(value: Destination) {
@@ -322,13 +328,18 @@ function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   async function toggleLive() {
     setError("");
     if (live) {
       try {
         await invoke("live_stop");
+        const stillRunning = await invoke<boolean>("live_is_running");
+        if (!stillRunning) {
+          setLive(false);
+          setVad("silence");
+        }
       } catch (err) {
         setError(errorText(err));
       }

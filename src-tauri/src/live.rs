@@ -5,6 +5,7 @@
 //! -> LocalAgreement-2 -> events for the UI.
 
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -136,6 +137,9 @@ struct TickEvent {
 pub struct LiveState {
     tx: Mutex<Option<Sender<Event>>>,
     running: Arc<AtomicBool>,
+    stop_requested: Arc<AtomicBool>,
+    active_child: Arc<Mutex<Option<Child>>>,
+    decoder_handle: Mutex<Option<thread::JoinHandle<()>>>,
     debug_audio: Arc<AtomicBool>,
     inject: Arc<AtomicBool>,
     // Set when a key or mouse press ended the session. Stops typing for the final flush.
@@ -148,6 +152,9 @@ impl LiveState {
         LiveState {
             tx: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
+            stop_requested: Arc::new(AtomicBool::new(false)),
+            active_child: Arc::new(Mutex::new(None)),
+            decoder_handle: Mutex::new(None),
             debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
             inject: Arc::new(AtomicBool::new(INJECT_DEFAULT)),
             input_stopped: AtomicBool::new(false),
@@ -230,17 +237,31 @@ pub async fn live_start(app: AppHandle, language: Option<String>) -> Result<Live
 }
 
 #[tauri::command]
+pub fn live_is_running(app: AppHandle) -> bool {
+    app.state::<LiveState>().running.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
 pub fn live_stop(app: AppHandle) -> Result<(), String> {
     request_stop(&app);
     Ok(())
 }
 
-// Asks the running session to stop. The pipeline flushes the last utterance, then exits.
+// Asks the running session to stop immediately, killing any active cactus.exe decode.
 fn request_stop(app: &AppHandle) {
     let state = app.state::<LiveState>();
+    state.stop_requested.store(true, Ordering::SeqCst);
+    if let Ok(mut child_slot) = state.active_child.lock() {
+        if let Some(child) = child_slot.as_mut() {
+            let _ = child.kill();
+        }
+    }
     let tx = state.tx.lock().ok().and_then(|mut slot| slot.take());
     if let Some(tx) = tx {
         let _ = tx.send(Event::Stop);
+    } else if !state.running.load(Ordering::SeqCst) {
+        // Resync the UI if the session already ended and the frontend missed the event.
+        let _ = app.emit("live-state", StateEvent { running: false });
     }
 }
 
@@ -337,6 +358,29 @@ fn own_window_focused(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+struct SessionGuard {
+    app: AppHandle,
+    running: Arc<AtomicBool>,
+    emit_stop: bool,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        let state = self.app.state::<LiveState>();
+        let decoder = state.decoder_handle.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(handle) = decoder {
+            let _ = handle.join();
+        }
+        if let Ok(mut slot) = state.tx.lock() {
+            *slot = None;
+        }
+        self.running.store(false, Ordering::SeqCst);
+        if self.emit_stop {
+            let _ = self.app.emit("live-state", StateEvent { running: false });
+        }
+    }
+}
+
 fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let state = app.state::<LiveState>();
     // Resolve the debug folder before claiming the session, so a path error cannot leave it stuck.
@@ -348,30 +392,62 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
         return Err("Live dictation is already running.".to_string());
     }
 
+    // Ensure any previous decoder thread has fully exited before starting a new session.
+    let prev_decoder = state.decoder_handle.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(handle) = prev_decoder {
+        let _ = handle.join();
+    }
+
     let (tx, rx) = mpsc::channel::<Event>();
     let (ready_tx, ready_rx) = mpsc::channel::<Result<LiveInfo, String>>();
+    state.stop_requested.store(false, Ordering::SeqCst);
+    state.input_stopped.store(false, Ordering::SeqCst);
+    if let Ok(mut slot) = state.tx.lock() {
+        *slot = Some(tx.clone());
+    }
     let running = state.running.clone();
+    let stop_requested = state.stop_requested.clone();
+    let active_child = state.active_child.clone();
     let inject = state.inject.clone();
     let thread_app = app.clone();
     let thread_tx = tx.clone();
     thread::spawn(move || {
         pipeline_thread(
-            thread_app, language, thread_tx, rx, ready_tx, running, debug, inject,
+            thread_app,
+            language,
+            thread_tx,
+            rx,
+            ready_tx,
+            running,
+            stop_requested,
+            active_child,
+            debug,
+            inject,
         )
     });
 
     match ready_rx.recv() {
         Ok(Ok(info)) => {
-            if let Ok(mut slot) = state.tx.lock() {
-                *slot = Some(tx);
+            if !state.stop_requested.load(Ordering::SeqCst) {
+                let watch_app = app.clone();
+                thread::spawn(move || stop_on_input(watch_app));
             }
-            state.input_stopped.store(false, Ordering::SeqCst);
-            let watch_app = app.clone();
-            thread::spawn(move || stop_on_input(watch_app));
             Ok(info)
         }
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err("Live pipeline stopped before it started.".to_string()),
+        Ok(Err(e)) => {
+            if let Ok(mut slot) = state.tx.lock() {
+                *slot = None;
+            }
+            state.running.store(false, Ordering::SeqCst);
+            Err(e)
+        }
+        Err(_) => {
+            if let Ok(mut slot) = state.tx.lock() {
+                *slot = None;
+            }
+            state.running.store(false, Ordering::SeqCst);
+            Err("Live pipeline stopped before it started.".to_string())
+        }
     }
 }
 
@@ -382,6 +458,7 @@ struct Capture {
     pool: Sender<Vec<f32>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pipeline_thread(
     app: AppHandle,
     language: Option<String>,
@@ -389,14 +466,21 @@ fn pipeline_thread(
     rx: Receiver<Event>,
     ready: Sender<Result<LiveInfo, String>>,
     running: Arc<AtomicBool>,
+    stop_requested: Arc<AtomicBool>,
+    active_child: Arc<Mutex<Option<Child>>>,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
 ) {
+    let mut guard = SessionGuard {
+        app: app.clone(),
+        running,
+        emit_stop: false,
+    };
+
     // The stream is built and kept on this thread, so it never moves between threads.
     let capture = match setup_capture(tx) {
         Ok(c) => c,
         Err(e) => {
-            running.store(false, Ordering::SeqCst);
             let _ = ready.send(Err(e));
             return;
         }
@@ -412,23 +496,40 @@ fn pipeline_thread(
     let (job_tx, job_rx) = mpsc::channel::<Job>();
     let in_flight = Arc::new(AtomicUsize::new(0));
     {
-        let app = app.clone();
+        let dec_app = app.clone();
         let in_flight = in_flight.clone();
-        thread::spawn(move || decoder_thread(app, language, job_rx, in_flight, wav, debug, inject));
+        let stop_requested = stop_requested.clone();
+        let handle = thread::spawn(move || {
+            decoder_thread(
+                dec_app,
+                language,
+                job_rx,
+                in_flight,
+                stop_requested,
+                active_child,
+                wav,
+                debug,
+                inject,
+            )
+        });
+        if let Ok(mut slot) = app.state::<LiveState>().decoder_handle.lock() {
+            *slot = Some(handle);
+        }
     }
 
     let mut pipe = Pipeline::new(app.clone(), job_tx, in_flight);
     let _ = ready.send(Ok(info));
     let _ = app.emit("live-state", StateEvent { running: true });
+    guard.emit_stop = true;
 
-    if let Err(e) = run_loop(&mut pipe, rx, resampler, pool) {
+    if let Err(e) = run_loop(&mut pipe, rx, resampler, pool, &stop_requested) {
         let _ = app.emit("live-error", e);
     }
 
+    let _ = stream.pause();
     drop(stream); // stops the microphone
     drop(pipe); // closes the job channel, so the decoder drains and exits
-    running.store(false, Ordering::SeqCst);
-    let _ = app.emit("live-state", StateEvent { running: false });
+    drop(guard);
 }
 
 fn setup_capture(tx: Sender<Event>) -> Result<Capture, String> {
@@ -566,11 +667,16 @@ fn run_loop(
     rx: Receiver<Event>,
     mut resampler: Option<FftFixedIn<f32>>,
     pool: Sender<Vec<f32>>,
+    stop_requested: &AtomicBool,
 ) -> Result<(), String> {
     let mut pending_in: Vec<f32> = Vec::new();
     let mut out16: Vec<f32> = Vec::new();
 
     loop {
+        if stop_requested.load(Ordering::SeqCst) {
+            pipe.discard_utterance();
+            return Ok(());
+        }
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(Event::Audio(mono)) => {
                 match resampler.as_mut() {
@@ -599,7 +705,7 @@ fn run_loop(
             }
             Ok(Event::Error(e)) => return Err(format!("Microphone stream error: {e}")),
             Ok(Event::Stop) => {
-                pipe.end_utterance();
+                pipe.discard_utterance();
                 return Ok(());
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -738,6 +844,12 @@ impl Pipeline {
         self.buf.clear();
     }
 
+    // Discards buffered audio without queuing a final_flush decode on explicit Stop.
+    fn discard_utterance(&mut self) {
+        self.preroll.clear();
+        self.buf.clear();
+    }
+
     // Forced cut at MAX_WINDOW: flush this window, keep speaking into a new one.
     fn cut_window(&mut self) {
         self.send_job(true);
@@ -784,11 +896,14 @@ impl Pipeline {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decoder_thread(
     app: AppHandle,
     language: Option<String>,
     jobs: Receiver<Job>,
     in_flight: Arc<AtomicUsize>,
+    stop_requested: Arc<AtomicBool>,
+    active_child: Arc<Mutex<Option<Child>>>,
     wav: PathBuf,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
@@ -799,6 +914,10 @@ fn decoder_thread(
     let mut typed_any = false;
 
     while let Ok(job) = jobs.recv() {
+        if stop_requested.load(Ordering::SeqCst) {
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            break;
+        }
         if job.utterance != current_utterance {
             agreement = Agreement::new();
             current_utterance = job.utterance;
@@ -825,29 +944,41 @@ fn decoder_thread(
 
         let prepared = if debug_on {
             std::fs::create_dir_all(&debug.dir)
-                .map_err(|e| format!("Cannot create the debug audio folder: {e}"))
+                .map_err(|e| crate::WhistleError::Failed(format!("Cannot create the debug audio folder: {e}")))
         } else {
             Ok(())
         };
         let outcome = prepared
-            .and_then(|()| write_wav16(&target, &job.samples))
+            .and_then(|()| write_wav16(&target, &job.samples).map_err(crate::WhistleError::Failed))
             .and_then(|()| {
                 let started = Instant::now();
                 let allow_commas = commas_enabled(&app);
-                let result = crate::run_whistle(
+                let result = crate::run_whistle_cancellable(
                     &target,
                     language.as_deref(),
                     Some(LIVE_THREADS),
                     allow_commas,
+                    Some(&active_child),
+                    Some(&stop_requested),
                 )?;
                 Ok((started.elapsed().as_millis() as u64, result))
             });
 
         match outcome {
-            Err(e) => {
-                let _ = app.emit("live-error", format!("Tick {} failed: {e}", job.tick));
+            Err(crate::WhistleError::Cancelled) => {
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+                break;
+            }
+            Err(crate::WhistleError::Failed(e)) => {
+                if !stop_requested.load(Ordering::SeqCst) {
+                    let _ = app.emit("live-error", format!("Tick {} failed: {e}", job.tick));
+                }
             }
             Ok((process_ms, result)) => {
+                if stop_requested.load(Ordering::SeqCst) {
+                    in_flight.fetch_sub(1, Ordering::SeqCst);
+                    break;
+                }
                 let step = agreement.update(&result.text, job.final_flush);
                 // Only confirmed words are typed. Tentative words may still change.
                 let new_text = step.new_confirmed.join(" ");
