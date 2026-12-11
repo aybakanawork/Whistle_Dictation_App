@@ -100,8 +100,11 @@ struct LevelEvent {
 }
 
 #[derive(Serialize, Clone)]
-struct StateEvent {
+pub struct StateEvent {
     running: bool,
+    capturing: bool,
+    transcribing: bool,
+    pending_jobs: usize,
 }
 
 #[derive(Serialize, Clone)]
@@ -124,6 +127,8 @@ struct TickEvent {
     raw_text: String,
     // LocalAgreement-2 stage
     lcp_len: usize,
+    anchor_offset: usize,
+    anchor_method: &'static str,
     committed_count: usize,
     committed_new: usize,
     tentative_count: usize,
@@ -136,8 +141,11 @@ struct TickEvent {
 
 pub struct LiveState {
     tx: Mutex<Option<Sender<Event>>>,
-    running: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    transcribing: Arc<AtomicBool>,
+    pending_jobs: Arc<AtomicUsize>,
     stop_requested: Arc<AtomicBool>,
+    cancel_requested: Arc<AtomicBool>,
     active_child: Arc<Mutex<Option<Child>>>,
     decoder_handle: Mutex<Option<thread::JoinHandle<()>>>,
     debug_audio: Arc<AtomicBool>,
@@ -151,8 +159,11 @@ impl LiveState {
     pub fn new() -> Self {
         LiveState {
             tx: Mutex::new(None),
-            running: Arc::new(AtomicBool::new(false)),
+            capturing: Arc::new(AtomicBool::new(false)),
+            transcribing: Arc::new(AtomicBool::new(false)),
+            pending_jobs: Arc::new(AtomicUsize::new(0)),
             stop_requested: Arc::new(AtomicBool::new(false)),
+            cancel_requested: Arc::new(AtomicBool::new(false)),
             active_child: Arc::new(Mutex::new(None)),
             decoder_handle: Mutex::new(None),
             debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
@@ -161,6 +172,23 @@ impl LiveState {
             allow_commas: AtomicBool::new(ALLOW_COMMAS_DEFAULT),
         }
     }
+}
+
+fn current_state(state: &LiveState) -> StateEvent {
+    let capturing = state.capturing.load(Ordering::SeqCst);
+    let transcribing = state.transcribing.load(Ordering::SeqCst);
+    let pending_jobs = state.pending_jobs.load(Ordering::SeqCst);
+    StateEvent {
+        running: capturing,
+        capturing,
+        transcribing,
+        pending_jobs,
+    }
+}
+
+fn emit_state(app: &AppHandle) {
+    let ev = current_state(&app.state::<LiveState>());
+    let _ = app.emit("live-state", ev);
 }
 
 // Shared by the pipeline and the decoder. `enabled` is read on every tick, so the toggle
@@ -201,24 +229,100 @@ pub struct DebugFile {
     seconds: f32,
 }
 
-// Lists the saved debug WAVs, oldest first. Names start with a timestamp, so name order is time order.
+const AUDIO_EXTENSIONS: &[&str] = &[
+    "wav", "mp3", "m4a", "ogg", "opus", "flac", "aac", "wma", "webm",
+];
+
+fn is_supported_audio_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| AUDIO_EXTENSIONS.iter().any(|a| ext.eq_ignore_ascii_case(a)))
+}
+
+fn ffprobe_available() -> bool {
+    let mut cmd = std::process::Command::new("ffprobe");
+    cmd.arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+// Lists saved debug WAVs by default, or audio files from a custom folder/file path.
 #[tauri::command]
-pub fn live_debug_files(app: AppHandle) -> Result<Vec<DebugFile>, String> {
-    let dir = debug_dir(&app)?;
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return Ok(Vec::new()); // folder not created yet
-    };
-    let mut files: Vec<DebugFile> = entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "wav"))
-        .map(|e| DebugFile {
-            name: e.file_name().to_string_lossy().into_owned(),
-            path: e.path().display().to_string(),
-            // 16 kHz mono 16-bit: 32000 bytes per second after the 44-byte header.
-            seconds: e.metadata().map_or(0, |m| m.len().saturating_sub(44)) as f32 / 32000.0,
-        })
-        .collect();
-    files.sort_by(|a, b| a.name.cmp(&b.name));
+pub fn live_debug_files(app: AppHandle, path: Option<String>) -> Result<Vec<DebugFile>, String> {
+    let custom = path
+        .as_deref()
+        .map(|s| s.trim().trim_matches('"').trim())
+        .filter(|s| !s.is_empty());
+
+    let mut files = Vec::new();
+    let has_ffprobe = custom.is_some() && ffprobe_available();
+
+    match custom {
+        None => {
+            let dir = debug_dir(&app)?;
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                return Ok(Vec::new()); // folder not created yet
+            };
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
+                    files.push(DebugFile {
+                        name: e.file_name().to_string_lossy().into_owned(),
+                        path: p.display().to_string(),
+                        seconds: crate::audio_duration_seconds(&p, false),
+                    });
+                }
+            }
+        }
+        Some(raw_path) => {
+            let target = PathBuf::from(raw_path);
+            if !target.exists() {
+                return Err(format!("Path does not exist: {}", target.display()));
+            }
+            if target.is_file() {
+                let name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| target.display().to_string());
+                files.push(DebugFile {
+                    name,
+                    path: target.display().to_string(),
+                    seconds: crate::audio_duration_seconds(&target, has_ffprobe),
+                });
+            } else if target.is_dir() {
+                let entries = std::fs::read_dir(&target)
+                    .map_err(|e| format!("Cannot read folder {}: {e}", target.display()))?;
+                for e in entries.flatten() {
+                    let p = e.path();
+                    if p.is_file() && is_supported_audio_file(&p) {
+                        files.push(DebugFile {
+                            name: e.file_name().to_string_lossy().into_owned(),
+                            path: p.display().to_string(),
+                            seconds: crate::audio_duration_seconds(&p, has_ffprobe),
+                        });
+                    }
+                }
+            } else {
+                return Err(format!(
+                    "Path is neither a file nor a folder: {}",
+                    target.display()
+                ));
+            }
+        }
+    }
+
+    files.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
     Ok(files)
 }
 
@@ -238,18 +342,46 @@ pub async fn live_start(app: AppHandle, language: Option<String>) -> Result<Live
 
 #[tauri::command]
 pub fn live_is_running(app: AppHandle) -> bool {
-    app.state::<LiveState>().running.load(Ordering::SeqCst)
+    app.state::<LiveState>().capturing.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+pub fn live_status(app: AppHandle) -> StateEvent {
+    current_state(&app.state::<LiveState>())
 }
 
 #[tauri::command]
 pub fn live_stop(app: AppHandle) -> Result<(), String> {
+    // Explicit Stop button click should not inherit an earlier mousedown input_stopped suppression.
+    app.state::<LiveState>()
+        .input_stopped
+        .store(false, Ordering::SeqCst);
     request_stop(&app);
     Ok(())
 }
 
-// Asks the running session to stop immediately, killing any active cactus.exe decode.
+#[tauri::command]
+pub fn live_cancel(app: AppHandle) -> Result<(), String> {
+    request_cancel(&app);
+    Ok(())
+}
+
+// Gracefully stops capture and queues any buffered trailing speech for final confirmation.
 fn request_stop(app: &AppHandle) {
     let state = app.state::<LiveState>();
+    state.stop_requested.store(true, Ordering::SeqCst);
+    let tx = state.tx.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(tx) = tx {
+        let _ = tx.send(Event::Stop);
+    } else if !state.capturing.load(Ordering::SeqCst) {
+        emit_state(app);
+    }
+}
+
+// Hard-cancels capture and kills any in-flight or queued decode immediately.
+fn request_cancel(app: &AppHandle) {
+    let state = app.state::<LiveState>();
+    state.cancel_requested.store(true, Ordering::SeqCst);
     state.stop_requested.store(true, Ordering::SeqCst);
     if let Ok(mut child_slot) = state.active_child.lock() {
         if let Some(child) = child_slot.as_mut() {
@@ -259,9 +391,8 @@ fn request_stop(app: &AppHandle) {
     let tx = state.tx.lock().ok().and_then(|mut slot| slot.take());
     if let Some(tx) = tx {
         let _ = tx.send(Event::Stop);
-    } else if !state.running.load(Ordering::SeqCst) {
-        // Resync the UI if the session already ended and the frontend missed the event.
-        let _ = app.emit("live-state", StateEvent { running: false });
+    } else if !state.capturing.load(Ordering::SeqCst) && !state.transcribing.load(Ordering::SeqCst) {
+        emit_state(app);
     }
 }
 
@@ -282,7 +413,7 @@ fn stop_on_input(app: AppHandle) {
     let state = app.state::<LiveState>();
     // Drop presses from before the watch began, such as the Alt+Space that started the session.
     input_pressed();
-    while state.running.load(Ordering::SeqCst) {
+    while state.capturing.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(30));
         if input_pressed() {
             // Set before stopping. The final flush still shows in the panel, but is not typed into
@@ -314,7 +445,7 @@ fn input_pressed() -> bool {
 /// Global hotkey handler. Starts or stops dictation without moving focus to this window,
 /// so the app you are typing into keeps the keyboard.
 pub fn toggle_from_hotkey(app: AppHandle) {
-    if app.state::<LiveState>().running.load(Ordering::SeqCst) {
+    if app.state::<LiveState>().capturing.load(Ordering::SeqCst) {
         request_stop(&app);
     } else {
         thread::spawn(move || {
@@ -358,26 +489,40 @@ fn own_window_focused(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-struct SessionGuard {
+struct CaptureGuard {
     app: AppHandle,
-    running: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
     emit_stop: bool,
 }
 
-impl Drop for SessionGuard {
+impl Drop for CaptureGuard {
     fn drop(&mut self) {
         let state = self.app.state::<LiveState>();
-        let decoder = state.decoder_handle.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(handle) = decoder {
-            let _ = handle.join();
-        }
         if let Ok(mut slot) = state.tx.lock() {
             *slot = None;
         }
-        self.running.store(false, Ordering::SeqCst);
+        self.capturing.store(false, Ordering::SeqCst);
         if self.emit_stop {
-            let _ = self.app.emit("live-state", StateEvent { running: false });
+            emit_state(&self.app);
         }
+    }
+}
+
+struct DecoderGuard {
+    app: AppHandle,
+    transcribing: Arc<AtomicBool>,
+    pending_jobs: Arc<AtomicUsize>,
+    active_child: Arc<Mutex<Option<Child>>>,
+}
+
+impl Drop for DecoderGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.active_child.lock() {
+            *slot = None;
+        }
+        self.pending_jobs.store(0, Ordering::SeqCst);
+        self.transcribing.store(false, Ordering::SeqCst);
+        emit_state(&self.app);
     }
 }
 
@@ -388,8 +533,12 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
         enabled: state.debug_audio.clone(),
         dir: debug_dir(&app)?,
     };
-    if state.running.swap(true, Ordering::SeqCst) {
+    if state.capturing.swap(true, Ordering::SeqCst) {
         return Err("Live dictation is already running.".to_string());
+    }
+    if state.transcribing.load(Ordering::SeqCst) {
+        state.capturing.store(false, Ordering::SeqCst);
+        return Err("Previous transcription is still finishing.".to_string());
     }
 
     // Ensure any previous decoder thread has fully exited before starting a new session.
@@ -401,12 +550,17 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let (tx, rx) = mpsc::channel::<Event>();
     let (ready_tx, ready_rx) = mpsc::channel::<Result<LiveInfo, String>>();
     state.stop_requested.store(false, Ordering::SeqCst);
+    state.cancel_requested.store(false, Ordering::SeqCst);
     state.input_stopped.store(false, Ordering::SeqCst);
+    state.pending_jobs.store(0, Ordering::SeqCst);
     if let Ok(mut slot) = state.tx.lock() {
         *slot = Some(tx.clone());
     }
-    let running = state.running.clone();
+    let capturing = state.capturing.clone();
+    let transcribing = state.transcribing.clone();
+    let pending_jobs = state.pending_jobs.clone();
     let stop_requested = state.stop_requested.clone();
+    let cancel_requested = state.cancel_requested.clone();
     let active_child = state.active_child.clone();
     let inject = state.inject.clone();
     let thread_app = app.clone();
@@ -418,8 +572,11 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
             thread_tx,
             rx,
             ready_tx,
-            running,
+            capturing,
+            transcribing,
+            pending_jobs,
             stop_requested,
+            cancel_requested,
             active_child,
             debug,
             inject,
@@ -438,14 +595,16 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
             if let Ok(mut slot) = state.tx.lock() {
                 *slot = None;
             }
-            state.running.store(false, Ordering::SeqCst);
+            state.capturing.store(false, Ordering::SeqCst);
+            state.transcribing.store(false, Ordering::SeqCst);
             Err(e)
         }
         Err(_) => {
             if let Ok(mut slot) = state.tx.lock() {
                 *slot = None;
             }
-            state.running.store(false, Ordering::SeqCst);
+            state.capturing.store(false, Ordering::SeqCst);
+            state.transcribing.store(false, Ordering::SeqCst);
             Err("Live pipeline stopped before it started.".to_string())
         }
     }
@@ -465,15 +624,18 @@ fn pipeline_thread(
     tx: Sender<Event>,
     rx: Receiver<Event>,
     ready: Sender<Result<LiveInfo, String>>,
-    running: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    transcribing: Arc<AtomicBool>,
+    pending_jobs: Arc<AtomicUsize>,
     stop_requested: Arc<AtomicBool>,
+    cancel_requested: Arc<AtomicBool>,
     active_child: Arc<Mutex<Option<Child>>>,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
 ) {
-    let mut guard = SessionGuard {
+    let mut capture_guard = CaptureGuard {
         app: app.clone(),
-        running,
+        capturing: capturing.clone(),
         emit_stop: false,
     };
 
@@ -494,18 +656,21 @@ fn pipeline_thread(
 
     let wav = std::env::temp_dir().join(format!("whistle_live_{}.wav", std::process::id()));
     let (job_tx, job_rx) = mpsc::channel::<Job>();
-    let in_flight = Arc::new(AtomicUsize::new(0));
+    transcribing.store(true, Ordering::SeqCst);
     {
         let dec_app = app.clone();
-        let in_flight = in_flight.clone();
-        let stop_requested = stop_requested.clone();
+        let in_flight = pending_jobs.clone();
+        let capturing_flag = capturing.clone();
+        let cancel_flag = cancel_requested.clone();
         let handle = thread::spawn(move || {
             decoder_thread(
                 dec_app,
                 language,
                 job_rx,
                 in_flight,
-                stop_requested,
+                capturing_flag,
+                transcribing,
+                cancel_flag,
                 active_child,
                 wav,
                 debug,
@@ -517,19 +682,19 @@ fn pipeline_thread(
         }
     }
 
-    let mut pipe = Pipeline::new(app.clone(), job_tx, in_flight);
+    let mut pipe = Pipeline::new(app.clone(), job_tx, pending_jobs);
     let _ = ready.send(Ok(info));
-    let _ = app.emit("live-state", StateEvent { running: true });
-    guard.emit_stop = true;
+    capture_guard.emit_stop = true;
+    emit_state(&app);
 
-    if let Err(e) = run_loop(&mut pipe, rx, resampler, pool, &stop_requested) {
+    if let Err(e) = run_loop(&mut pipe, rx, resampler, pool, &stop_requested, &cancel_requested) {
         let _ = app.emit("live-error", e);
     }
 
     let _ = stream.pause();
     drop(stream); // stops the microphone
     drop(pipe); // closes the job channel, so the decoder drains and exits
-    drop(guard);
+    drop(capture_guard); // sets capturing = false and emits live-state immediately
 }
 
 fn setup_capture(tx: Sender<Event>) -> Result<Capture, String> {
@@ -668,13 +833,18 @@ fn run_loop(
     mut resampler: Option<FftFixedIn<f32>>,
     pool: Sender<Vec<f32>>,
     stop_requested: &AtomicBool,
+    cancel_requested: &AtomicBool,
 ) -> Result<(), String> {
     let mut pending_in: Vec<f32> = Vec::new();
     let mut out16: Vec<f32> = Vec::new();
 
     loop {
-        if stop_requested.load(Ordering::SeqCst) {
+        if cancel_requested.load(Ordering::SeqCst) {
             pipe.discard_utterance();
+            return Ok(());
+        }
+        if stop_requested.load(Ordering::SeqCst) {
+            pipe.end_utterance();
             return Ok(());
         }
         match rx.recv_timeout(Duration::from_millis(20)) {
@@ -705,7 +875,11 @@ fn run_loop(
             }
             Ok(Event::Error(e)) => return Err(format!("Microphone stream error: {e}")),
             Ok(Event::Stop) => {
-                pipe.discard_utterance();
+                if cancel_requested.load(Ordering::SeqCst) {
+                    pipe.discard_utterance();
+                } else {
+                    pipe.end_utterance();
+                }
                 return Ok(());
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -831,6 +1005,11 @@ impl Pipeline {
         self.buf = std::mem::take(&mut self.preroll);
         self.silence_run = 0;
         self.last_tick = Instant::now();
+        timing_log(&format!(
+            "utterance_start utt={} preroll_samples={}",
+            self.utterance,
+            self.buf.len()
+        ));
     }
 
     // Flushes the utterance after prolonged silence. The last PREROLL samples of it become the
@@ -844,7 +1023,7 @@ impl Pipeline {
         self.buf.clear();
     }
 
-    // Discards buffered audio without queuing a final_flush decode on explicit Stop.
+    // Discards buffered audio without queuing a final_flush decode on Cancel.
     fn discard_utterance(&mut self) {
         self.preroll.clear();
         self.buf.clear();
@@ -902,19 +1081,27 @@ fn decoder_thread(
     language: Option<String>,
     jobs: Receiver<Job>,
     in_flight: Arc<AtomicUsize>,
-    stop_requested: Arc<AtomicBool>,
+    capturing: Arc<AtomicBool>,
+    transcribing: Arc<AtomicBool>,
+    cancel_requested: Arc<AtomicBool>,
     active_child: Arc<Mutex<Option<Child>>>,
     wav: PathBuf,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
 ) {
+    let _guard = DecoderGuard {
+        app: app.clone(),
+        transcribing,
+        pending_jobs: in_flight.clone(),
+        active_child: active_child.clone(),
+    };
     let mut agreement = Agreement::new();
     let mut current_utterance = u64::MAX;
     // True once any text has been typed this session. Later chunks then start with a space.
     let mut typed_any = false;
 
     while let Ok(job) = jobs.recv() {
-        if stop_requested.load(Ordering::SeqCst) {
+        if cancel_requested.load(Ordering::SeqCst) {
             in_flight.fetch_sub(1, Ordering::SeqCst);
             break;
         }
@@ -953,35 +1140,55 @@ fn decoder_thread(
             .and_then(|()| {
                 let started = Instant::now();
                 let allow_commas = commas_enabled(&app);
+                timing_log(&format!(
+                    "decode_start utt={} tick={} window_sec={:.2} final_flush={}",
+                    job.utterance, job.tick, window_sec, job.final_flush
+                ));
                 let result = crate::run_whistle_cancellable(
                     &target,
                     language.as_deref(),
                     Some(LIVE_THREADS),
                     allow_commas,
                     Some(&active_child),
-                    Some(&stop_requested),
+                    Some(&cancel_requested),
                 )?;
                 Ok((started.elapsed().as_millis() as u64, result))
             });
 
         match outcome {
             Err(crate::WhistleError::Cancelled) => {
+                timing_log(&format!("decode_cancelled utt={} tick={}", job.utterance, job.tick));
                 in_flight.fetch_sub(1, Ordering::SeqCst);
                 break;
             }
             Err(crate::WhistleError::Failed(e)) => {
-                if !stop_requested.load(Ordering::SeqCst) {
+                timing_log(&format!("decode_failed utt={} tick={} err={e}", job.utterance, job.tick));
+                if !cancel_requested.load(Ordering::SeqCst) {
                     let _ = app.emit("live-error", format!("Tick {} failed: {e}", job.tick));
                 }
             }
             Ok((process_ms, result)) => {
-                if stop_requested.load(Ordering::SeqCst) {
+                timing_log(&format!(
+                    "decode_end utt={} tick={} process_ms={} ttft_ms={:.1} raw_chars={}",
+                    job.utterance,
+                    job.tick,
+                    process_ms,
+                    result.ttft_ms,
+                    result.runner_text.len()
+                ));
+                if cancel_requested.load(Ordering::SeqCst) {
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     break;
                 }
                 let step = agreement.update(&result.text, job.final_flush);
                 // Only confirmed words are typed. Tentative words may still change.
                 let new_text = step.new_confirmed.join(" ");
+                let committed_new_count = step.new_confirmed.len();
+                let anchor_method = step.anchor_method.as_str();
+                let anchor_offset = step.anchor_offset;
+                let step_lcp_len = step.lcp_len;
+                let step_tentative_len = step.tentative.len();
+                let step_committed_count = step.committed_count;
                 let event = TickEvent {
                     tick: job.tick,
                     utterance: job.utterance,
@@ -996,10 +1203,12 @@ fn decoder_thread(
                     ttft_ms: result.ttft_ms,
                     decode_tps: result.decode_tps,
                     raw_text: result.runner_text.clone(),
-                    lcp_len: step.lcp_len,
-                    committed_count: step.committed_count,
-                    committed_new: step.new_confirmed.len(),
-                    tentative_count: step.tentative.len(),
+                    lcp_len: step_lcp_len,
+                    anchor_offset,
+                    anchor_method,
+                    committed_count: step_committed_count,
+                    committed_new: committed_new_count,
+                    tentative_count: step_tentative_len,
                     final_flush: job.final_flush,
                     confirmed_text: agreement.confirmed_text(),
                     tentative_text: step.tentative.join(" "),
@@ -1009,10 +1218,12 @@ fn decoder_thread(
 
                 // Skipped after an input stop, so the final flush does not type into the window the user moved to.
                 let stopped_by_input = app.state::<LiveState>().input_stopped.load(Ordering::SeqCst);
+                let mut typing_note = "panel_only";
                 if inject.load(Ordering::SeqCst) && !stopped_by_input && !new_text.is_empty() {
                     if own_window_focused(&app) {
                         // This app has focus, so the text stays in the transcript panel only.
                         let _ = app.emit("live-typing", "skipped: this app has focus");
+                        typing_note = "skipped_own_focus";
                     } else {
                         let text = if typed_any {
                             format!(" {new_text}")
@@ -1023,19 +1234,42 @@ fn decoder_thread(
                             Ok(()) => {
                                 typed_any = true;
                                 let _ = app.emit("live-typing", "typed");
+                                typing_note = "typed";
                             }
                             Err(e) => {
                                 let _ = app.emit("live-typing", format!("failed: {e}"));
+                                typing_note = "failed";
                             }
                         }
                     }
+                } else if stopped_by_input && !new_text.is_empty() {
+                    typing_note = "skipped_input_stopped";
                 }
+                timing_log(&format!(
+                    "text_output utt={} tick={} anchor={} anchor_offset={} lcp={} committed_total={} committed_new={} tentative={} typing={}",
+                    job.utterance,
+                    job.tick,
+                    anchor_method,
+                    anchor_offset,
+                    step_lcp_len,
+                    step_committed_count,
+                    committed_new_count,
+                    step_tentative_len,
+                    typing_note
+                ));
             }
         }
         in_flight.fetch_sub(1, Ordering::SeqCst);
+        if !capturing.load(Ordering::SeqCst) {
+            emit_state(&app);
+        }
     }
 
     let _ = std::fs::remove_file(&wav);
+}
+
+fn timing_log(msg: &str) {
+    eprintln!("[whistle-timing {}] {msg}", unix_ms());
 }
 
 fn unix_ms() -> u64 {
@@ -1068,7 +1302,7 @@ fn file_stamp(unix_ms: u64) -> String {
 }
 
 // Writes 16 kHz mono 16-bit PCM with a canonical 44-byte header.
-fn write_wav16(path: &Path, samples: &[i16]) -> Result<(), String> {
+pub(crate) fn write_wav16(path: &Path, samples: &[i16]) -> Result<(), String> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");

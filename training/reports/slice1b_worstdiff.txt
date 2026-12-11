@@ -1,0 +1,76 @@
+slice1 worst-20 WER range: 240.0 -> 85.0
+slice1b worst-20 WER range: 128.6 -> 88.9
+overlap clips: 11
+  10147164563742619338.wav: slice1 116.7% -> slice1b 100.0%
+  11446785038892875951.wav: slice1 90.0% -> slice1b 90.0%
+  14629699940852218879.wav: slice1 90.0% -> slice1b 110.0%
+  16009002066458451578.wav: slice1 114.3% -> slice1b 114.3%
+  16673229312040116612.wav: slice1 85.7% -> slice1b 100.0%
+  16759922620181283289.wav: slice1 85.7% -> slice1b 100.0%
+  1769159075613236297.wav: slice1 88.9% -> slice1b 88.9%
+  5146096610952736525.wav: slice1 100.0% -> slice1b 100.0%
+  6287505816645827074.wav: slice1 114.3% -> slice1b 128.6%
+  9394144658822050352.wav: slice1 109.1% -> slice1b 90.9%
+  9443279441624427239.wav: slice1 100.0% -> slice1b 90.0%
+only in slice1b:
+  10213509574977034508.wav: 93.3%  ref=bu oyunculara cihazı havada hareket ettirerek video oyunlarındaki hare
+  14796200043332062398.wav: 100.0%  ref=futbol basketbol voleybol sutopu eskrim ragbi bisiklete binme buz hoke
+  14967515431720922082.wav: 90.0%  ref=huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek
+  15034850232108229883.wav: 100.0%  ref=valilik yaralıların on dokuzunun polis olduğunu ifade etti
+  15582687392435515976.wav: 89.7%  ref=sosyalleşmenin önemini göstermek için kullanılan en yaygın yöntemlerde
+  16082827652442578895.wav: 91.7%  ref=yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlı
+  3821382969495596105.wav: 90.0%  ref=lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı
+  9011061035707449377.wav: 100.0%  ref=bu da baz istasyonunda çift telsiz olması halinde 802.11a 802.11b ve 8
+  9735709957358674696.wav: 90.0%  ref=huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek
+only in slice1:
+  12027768157528536575.wav: 92.9%  ref=çocuklar ihmalden istismara ve hatta gaspa kadar çok çeşitli sebeplerd
+  13192594714929687875.wav: 90.0%  ref=gezegenin nehirlerinden okyanuslara dökülen suyun tam yüzde 20si amazo
+  15182004746603886788.wav: 85.7%  ref=itfaiye ekipleri sonunda yangını gece 11:35te söndürdü
+  15571324764093859940.wav: 85.0%  ref=huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek
+  1902201152199714246.wav: 94.1%  ref=kadınların oturma grubundaki 4 kayakçı koşularını tamamlayamadı ve dev
+  2919279841634348871.wav: 90.9%  ref=liggins hastanede çalışmaktayken işten arta kalan zamanda prematüre do
+  4861115531551101322.wav: 85.7%  ref=söylentileri siyasi gevezelik ve aptallık olarak değerlendirdi
+  7737199873163370997.wav: 87.5%  ref=erkekler ayakta super g yi avustralyalı mitchell gourley on birinci sı
+  9137960629485773774.wav: 240.0%  ref=blogların uygun kullanımı öğrencilerin daha analitik ve eleştirel olma
+slice1: refs_with_digits=8/20 hyp>1.3x_ref_words=3/20 trunc=1/20 loops=1/20
+   ratio 2.90  cer 159.4  9137960629485773774.wav
+   ratio 1.33  cer 20.0  10147164563742619338.wav
+   ratio 1.29  cer 34.0  16009002066458451578.wav
+   ratio 1.29  cer 34.0  6287505816645827074.wav
+   ratio 1.36  cer 23.2  9394144658822050352.wav
+   ratio 1.20  cer 19.3  5146096610952736525.wav
+   ratio 1.10  cer 19.3  9443279441624427239.wav
+   ratio 1.18  cer 36.2  1902201152199714246.wav
+   ratio 1.07  cer 26.6  12027768157528536575.wav
+   ratio 1.27  cer 12.9  2919279841634348871.wav
+   ratio 1.00  cer 30.8  11446785038892875951.wav
+   ratio 1.30  cer 18.3  13192594714929687875.wav
+   ratio 1.20  cer 15.9  14629699940852218879.wav
+   ratio 1.22  cer 37.3  1769159075613236297.wav
+   ratio 0.67  cer 41.2  7737199873163370997.wav
+   ratio 1.14  cer 44.4  15182004746603886788.wav
+   ratio 1.00  cer 32.0  16673229312040116612.wav
+   ratio 1.00  cer 29.7  16759922620181283289.wav
+   ratio 1.14  cer 27.4  4861115531551101322.wav
+   ratio 1.05  cer 23.3  15571324764093859940.wav
+slice1b: refs_with_digits=7/20 hyp>1.3x_ref_words=1/20 trunc=1/20 loops=0/20
+   ratio 1.29  cer 48.0  6287505816645827074.wav
+   ratio 1.14  cer 46.0  16009002066458451578.wav
+   ratio 1.30  cer 17.0  14629699940852218879.wav
+   ratio 1.00  cer 46.9  16759922620181283289.wav
+   ratio 1.60  cer 45.5  9011061035707449377.wav
+   ratio 1.16  cer 32.1  14796200043332062398.wav
+   ratio 0.86  cer 32.0  16673229312040116612.wav
+   ratio 1.17  cer 26.0  10147164563742619338.wav
+   ratio 0.88  cer 22.4  15034850232108229883.wav
+   ratio 1.30  cer 18.2  5146096610952736525.wav
+   ratio 1.07  cer 23.9  10213509574977034508.wav
+   ratio 1.25  cer 35.9  16082827652442578895.wav
+   ratio 1.18  cer 26.8  9394144658822050352.wav
+   ratio 0.90  cer 39.7  11446785038892875951.wav
+   ratio 1.15  cer 23.9  14967515431720922082.wav
+   ratio 1.10  cer 23.9  9735709957358674696.wav
+   ratio 1.10  cer 23.1  3821382969495596105.wav
+   ratio 1.10  cer 19.3  9443279441624427239.wav
+   ratio 0.28  cer 78.9  15582687392435515976.wav
+   ratio 1.00  cer 40.7  1769159075613236297.wav

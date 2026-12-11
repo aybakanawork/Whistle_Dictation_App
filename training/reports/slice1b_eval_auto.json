@@ -1,0 +1,198 @@
+{
+  "weights": "builds/slice1b_2epoch.cact",
+  "language": "auto",
+  "mode": "lower",
+  "clips": 742,
+  "scored_clips": 742,
+  "empty_references": 0,
+  "normalized_wer_pct": 48.79,
+  "normalized_cer_pct": 13.58,
+  "ref_chars": 95720,
+  "hyp_chars": 95677,
+  "length_ratio": 1.0,
+  "premature_cutoffs": 1,
+  "replacement_chars": 0,
+  "raw_reference_wer_pct": 62.06,
+  "raw_reference_cer_pct": 17.24,
+  "finetune_greedy_wer_pct": 53.6,
+  "built_minus_greedy_pp": -4.81,
+  "mean_ttft_ms": 374.8,
+  "mean_decode_tps": 80.7,
+  "tr_detection_pct": 100.0,
+  "model_size_mb": 27.99,
+  "tr_char_counts": {
+    "ğ": 824,
+    "ş": 1266,
+    "ı": 4041,
+    "ç": 884,
+    "ö": 556,
+    "ü": 1612
+  },
+  "decomposed_marks": {
+    "U+0307": 0,
+    "U+0327": 0,
+    "U+0306": 0
+  },
+  "worst": [
+    {
+      "audio": "audio/test/6287505816645827074.wav",
+      "wer_pct": 128.6,
+      "cer_pct": 48.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "rılan dumayan duza emun altı tüfe ile turistleri açışarçtı"
+    },
+    {
+      "audio": "audio/test/16009002066458451578.wav",
+      "wer_pct": 114.3,
+      "cer_pct": 46.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "rılan durmayan duza emuna otu tüfeyle turistleri atışactı"
+    },
+    {
+      "audio": "audio/test/14629699940852218879.wav",
+      "wer_pct": 110.0,
+      "cer_pct": 17.0,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser chandra sek har solan kiyi sanılın makemiyi yüzün gizliyerek çıktığını soylidir"
+    },
+    {
+      "audio": "audio/test/16759922620181283289.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 46.9,
+      "lid": "tr",
+      "ref": "televizyon haberleri santralden yükselen beyaz dumanı gösteriyor",
+      "hyp": "elevizona belirli santırırdığın küçülen bir yazlamını güçlürüyor"
+    },
+    {
+      "audio": "audio/test/9011061035707449377.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 45.5,
+      "lid": "tr",
+      "ref": "bu da baz istasyonunda çift telsiz olması halinde 802.11a 802.11b ve 802.11g ile geriye dönük olarak uyumlu olmasına izin verecektir",
+      "hyp": "bu da bazı istasyonunda şift tesis olması halinde 600 ki nokta on bira 600 ki nokta on bir ve 600 ki nokta on birge ile geriyi dönük olarak kuyumlu olmasına izin verecektir"
+    },
+    {
+      "audio": "audio/test/14796200043332062398.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 32.1,
+      "lid": "tr",
+      "ref": "futbol basketbol voleybol sutopu eskrim ragbi bisiklete binme buz hokeyi patenli hokey ve f1 motorlu araç yarışları popüler sporlardandır",
+      "hyp": "foot bun vasket bun vary bun sudopu ekskrim rag bümisikletebilme bu sokeyi baterin okeyi ve efbir motor bu araç erişleri potler sporlardandır"
+    },
+    {
+      "audio": "audio/test/16673229312040116612.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 32.0,
+      "lid": "tr",
+      "ref": "rolando mendoza m16 tüfeğiyle turistlere ateş açtı",
+      "hyp": "rılan domandıza emonal tüfeyli turistleri ateşactı"
+    },
+    {
+      "audio": "audio/test/10147164563742619338.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 26.0,
+      "lid": "tr",
+      "ref": "güreşçi arkadaşları da lunaya saygılarını sundular",
+      "hyp": "güreşti arka taşıları dağlığına ayas haygalarını sundular"
+    },
+    {
+      "audio": "audio/test/15034850232108229883.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 22.4,
+      "lid": "tr",
+      "ref": "valilik yaralıların on dokuzunun polis olduğunu ifade etti",
+      "hyp": "vallelikin yer alıların 1 dokuzunun polisulduğunu ipadetti"
+    },
+    {
+      "audio": "audio/test/5146096610952736525.wav",
+      "wer_pct": 100.0,
+      "cer_pct": 18.2,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser shan dıra şek har solenki sanın makyemeye yüzünü gizdirek çıktığını söyledi"
+    },
+    {
+      "audio": "audio/test/10213509574977034508.wav",
+      "wer_pct": 93.3,
+      "cer_pct": 23.9,
+      "lid": "tr",
+      "ref": "bu oyunculara cihazı havada hareket ettirerek video oyunlarındaki hareket ve eylemleri kontrol etme imkanı sunacaktır",
+      "hyp": "bu oyun çılara ciyazı hava da harekerek direk video yunlarındaki harekette eğlenleri kontrağı imkanı sonra çaktır"
+    },
+    {
+      "audio": "audio/test/16082827652442578895.wav",
+      "wer_pct": 91.7,
+      "cer_pct": 35.9,
+      "lid": "tr",
+      "ref": "yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlığındadır",
+      "hyp": "yer kabu yekın tarafta yaklaşık 75 kilometre uzak tarafta isi yüz kilometre kalanılını da dır"
+    },
+    {
+      "audio": "audio/test/9394144658822050352.wav",
+      "wer_pct": 90.9,
+      "cer_pct": 26.8,
+      "lid": "tr",
+      "ref": "japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi",
+      "hyp": "japon yarın nükle arajansına göre tesiste radio aktiv sezcün ve iyi ölün tesplidididin"
+    },
+    {
+      "audio": "audio/test/11446785038892875951.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 39.7,
+      "lid": "tr",
+      "ref": "lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi",
+      "hyp": "lakasıyın kışarkıcı rushu kandel golun efliğinde çap başanı söyledi"
+    },
+    {
+      "audio": "audio/test/14967515431720922082.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 23.9,
+      "lid": "tr",
+      "ref": "huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor",
+      "hyp": "hunu istefay etti ve kabine de yerine milet fekili etdiği viettirlecek deği vien boşaltırı ekonomi bakanık olturmu milet fekili normun lamin alması becliniyor"
+    },
+    {
+      "audio": "audio/test/9735709957358674696.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 23.9,
+      "lid": "tr",
+      "ref": "huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor",
+      "hyp": "hugne istifatlı ve kobine de yerine mületmekili et davay gitrillejik davayın bu şaltığı ekonomi bakanı koldunu mületmekilir normalan bun alması ve kniyor"
+    },
+    {
+      "audio": "audio/test/3821382969495596105.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 23.1,
+      "lid": "tr",
+      "ref": "lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi",
+      "hyp": "laka singh charkıcı rajou kandel valın işleyinde çapan bug bajanı söyledi"
+    },
+    {
+      "audio": "audio/test/9443279441624427239.wav",
+      "wer_pct": 90.0,
+      "cer_pct": 19.3,
+      "lid": "tr",
+      "ref": "başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi",
+      "hyp": "baş komiser chandra sekhar solanki sanın makimiye yüzünün gizliyere tçıktığınısını dedi"
+    },
+    {
+      "audio": "audio/test/15582687392435515976.wav",
+      "wer_pct": 89.7,
+      "cer_pct": 78.9,
+      "lid": "tr",
+      "ref": "sosyalleşmenin önemini göstermek için kullanılan en yaygın yöntemlerden birisi büyürken yetişkinler tarafından ihmal yoluyla istemeyerek veya bilerek taciz ederek sosyalleşmesi sağlanan çocukların yer aldığı birkaç talihsiz olaya dikkat çekmektir",
+      "hyp": "soserleşmenün öğremini göstermek iyin kullanılan en yan yün"
+    },
+    {
+      "audio": "audio/test/1769159075613236297.wav",
+      "wer_pct": 88.9,
+      "cer_pct": 40.7,
+      "lid": "tr",
+      "ref": "araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı",
+      "hyp": "arak aynı güntak güven on ikusubur gdmd kazayerine kaldırılı"
+    }
+  ]
+}

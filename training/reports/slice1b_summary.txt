@@ -1,0 +1,160 @@
+== tr
+  clips = 742
+  normalized_wer_pct = 48.79
+  normalized_cer_pct = 13.58
+  raw_reference_wer_pct = 62.06
+  raw_reference_cer_pct = 17.24
+  finetune_greedy_wer_pct = 53.6
+  built_minus_greedy_pp = -4.81
+  mean_ttft_ms = 374.3
+  mean_decode_tps = 80.7
+  tr_detection_pct = 100.0
+  model_size_mb = 27.99
+  length_ratio = 1.0
+  premature_cutoffs = 1
+  replacement_chars = 0
+  ref_chars = 95720
+  hyp_chars = 95677
+  tr_char_counts = {'ğ': 824, 'ş': 1266, 'ı': 4041, 'ç': 884, 'ö': 556, 'ü': 1612}
+  decomposed_marks = {'U+0307': 0, 'U+0327': 0, 'U+0306': 0}
+  worst range: 128.6 -> 88.9
+  [1] 128.6% cer 48.0% lid tr 6287505816645827074.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan dumayan duza emun altı tüfe ile turistleri açışarçtı
+  [2] 114.3% cer 46.0% lid tr 16009002066458451578.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan durmayan duza emuna otu tüfeyle turistleri atışactı
+  [3] 110.0% cer 17.0% lid tr 14629699940852218879.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser chandra sek har solan kiyi sanılın makemiyi yüzün gizliyerek çıktığını soylidir
+  [4] 100.0% cer 46.9% lid tr 16759922620181283289.wav
+    REF: televizyon haberleri santralden yükselen beyaz dumanı gösteriyor
+    HYP: elevizona belirli santırırdığın küçülen bir yazlamını güçlürüyor
+  [5] 100.0% cer 45.5% lid tr 9011061035707449377.wav
+    REF: bu da baz istasyonunda çift telsiz olması halinde 802.11a 802.11b ve 802.11g ile geriye dönük olarak uyumlu olmasına izin verecektir
+    HYP: bu da bazı istasyonunda şift tesis olması halinde 600 ki nokta on bira 600 ki nokta on bir ve 600 ki nokta on birge ile geriyi dönük olarak kuyumlu olmasına izin verecektir
+  [6] 100.0% cer 32.1% lid tr 14796200043332062398.wav
+    REF: futbol basketbol voleybol sutopu eskrim ragbi bisiklete binme buz hokeyi patenli hokey ve f1 motorlu araç yarışları popüler sporlardandır
+    HYP: foot bun vasket bun vary bun sudopu ekskrim rag bümisikletebilme bu sokeyi baterin okeyi ve efbir motor bu araç erişleri potler sporlardandır
+  [7] 100.0% cer 32.0% lid tr 16673229312040116612.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan domandıza emonal tüfeyli turistleri ateşactı
+  [8] 100.0% cer 26.0% lid tr 10147164563742619338.wav
+    REF: güreşçi arkadaşları da lunaya saygılarını sundular
+    HYP: güreşti arka taşıları dağlığına ayas haygalarını sundular
+  [9] 100.0% cer 22.4% lid tr 15034850232108229883.wav
+    REF: valilik yaralıların on dokuzunun polis olduğunu ifade etti
+    HYP: vallelikin yer alıların 1 dokuzunun polisulduğunu ipadetti
+  [10] 100.0% cer 18.2% lid tr 5146096610952736525.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser shan dıra şek har solenki sanın makyemeye yüzünü gizdirek çıktığını söyledi
+  [11] 93.3% cer 23.9% lid tr 10213509574977034508.wav
+    REF: bu oyunculara cihazı havada hareket ettirerek video oyunlarındaki hareket ve eylemleri kontrol etme imkanı sunacaktır
+    HYP: bu oyun çılara ciyazı hava da harekerek direk video yunlarındaki harekette eğlenleri kontrağı imkanı sonra çaktır
+  [12] 91.7% cer 35.9% lid tr 16082827652442578895.wav
+    REF: yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlığındadır
+    HYP: yer kabu yekın tarafta yaklaşık 75 kilometre uzak tarafta isi yüz kilometre kalanılını da dır
+  [13] 90.9% cer 26.8% lid tr 9394144658822050352.wav
+    REF: japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi
+    HYP: japon yarın nükle arajansına göre tesiste radio aktiv sezcün ve iyi ölün tesplidididin
+  [14] 90.0% cer 39.7% lid tr 11446785038892875951.wav
+    REF: lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi
+    HYP: lakasıyın kışarkıcı rushu kandel golun efliğinde çap başanı söyledi
+  [15] 90.0% cer 23.9% lid tr 14967515431720922082.wav
+    REF: huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor
+    HYP: hunu istefay etti ve kabine de yerine milet fekili etdiği viettirlecek deği vien boşaltırı ekonomi bakanık olturmu milet fekili normun lamin alması becliniyor
+  [16] 90.0% cer 23.9% lid tr 9735709957358674696.wav
+    REF: huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor
+    HYP: hugne istifatlı ve kobine de yerine mületmekili et davay gitrillejik davayın bu şaltığı ekonomi bakanı koldunu mületmekilir normalan bun alması ve kniyor
+  [17] 90.0% cer 23.1% lid tr 3821382969495596105.wav
+    REF: lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi
+    HYP: laka singh charkıcı rajou kandel valın işleyinde çapan bug bajanı söyledi
+  [18] 90.0% cer 19.3% lid tr 9443279441624427239.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser chandra sekhar solanki sanın makimiye yüzünün gizliyere tçıktığınısını dedi
+  [19] 89.7% cer 78.9% lid tr 15582687392435515976.wav
+    REF: sosyalleşmenin önemini göstermek için kullanılan en yaygın yöntemlerden birisi büyürken yetişkinler tarafından ihmal yoluyla istemeyerek veya bilerek taciz ederek sosyalleşmesi sağlanan çocukların yer aldığı birkaç talihsiz olaya dikkat çekmektir
+    HYP: soserleşmenün öğremini göstermek iyin kullanılan en yan yün
+  [20] 88.9% cer 40.7% lid tr 1769159075613236297.wav
+    REF: araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı
+    HYP: arak aynı güntak güven on ikusubur gdmd kazayerine kaldırılı
+== auto
+  clips = 742
+  normalized_wer_pct = 48.79
+  normalized_cer_pct = 13.58
+  raw_reference_wer_pct = 62.06
+  raw_reference_cer_pct = 17.24
+  finetune_greedy_wer_pct = 53.6
+  built_minus_greedy_pp = -4.81
+  mean_ttft_ms = 374.8
+  mean_decode_tps = 80.7
+  tr_detection_pct = 100.0
+  model_size_mb = 27.99
+  length_ratio = 1.0
+  premature_cutoffs = 1
+  replacement_chars = 0
+  ref_chars = 95720
+  hyp_chars = 95677
+  tr_char_counts = {'ğ': 824, 'ş': 1266, 'ı': 4041, 'ç': 884, 'ö': 556, 'ü': 1612}
+  decomposed_marks = {'U+0307': 0, 'U+0327': 0, 'U+0306': 0}
+  worst range: 128.6 -> 88.9
+  [1] 128.6% cer 48.0% lid tr 6287505816645827074.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan dumayan duza emun altı tüfe ile turistleri açışarçtı
+  [2] 114.3% cer 46.0% lid tr 16009002066458451578.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan durmayan duza emuna otu tüfeyle turistleri atışactı
+  [3] 110.0% cer 17.0% lid tr 14629699940852218879.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser chandra sek har solan kiyi sanılın makemiyi yüzün gizliyerek çıktığını soylidir
+  [4] 100.0% cer 46.9% lid tr 16759922620181283289.wav
+    REF: televizyon haberleri santralden yükselen beyaz dumanı gösteriyor
+    HYP: elevizona belirli santırırdığın küçülen bir yazlamını güçlürüyor
+  [5] 100.0% cer 45.5% lid tr 9011061035707449377.wav
+    REF: bu da baz istasyonunda çift telsiz olması halinde 802.11a 802.11b ve 802.11g ile geriye dönük olarak uyumlu olmasına izin verecektir
+    HYP: bu da bazı istasyonunda şift tesis olması halinde 600 ki nokta on bira 600 ki nokta on bir ve 600 ki nokta on birge ile geriyi dönük olarak kuyumlu olmasına izin verecektir
+  [6] 100.0% cer 32.1% lid tr 14796200043332062398.wav
+    REF: futbol basketbol voleybol sutopu eskrim ragbi bisiklete binme buz hokeyi patenli hokey ve f1 motorlu araç yarışları popüler sporlardandır
+    HYP: foot bun vasket bun vary bun sudopu ekskrim rag bümisikletebilme bu sokeyi baterin okeyi ve efbir motor bu araç erişleri potler sporlardandır
+  [7] 100.0% cer 32.0% lid tr 16673229312040116612.wav
+    REF: rolando mendoza m16 tüfeğiyle turistlere ateş açtı
+    HYP: rılan domandıza emonal tüfeyli turistleri ateşactı
+  [8] 100.0% cer 26.0% lid tr 10147164563742619338.wav
+    REF: güreşçi arkadaşları da lunaya saygılarını sundular
+    HYP: güreşti arka taşıları dağlığına ayas haygalarını sundular
+  [9] 100.0% cer 22.4% lid tr 15034850232108229883.wav
+    REF: valilik yaralıların on dokuzunun polis olduğunu ifade etti
+    HYP: vallelikin yer alıların 1 dokuzunun polisulduğunu ipadetti
+  [10] 100.0% cer 18.2% lid tr 5146096610952736525.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser shan dıra şek har solenki sanın makyemeye yüzünü gizdirek çıktığını söyledi
+  [11] 93.3% cer 23.9% lid tr 10213509574977034508.wav
+    REF: bu oyunculara cihazı havada hareket ettirerek video oyunlarındaki hareket ve eylemleri kontrol etme imkanı sunacaktır
+    HYP: bu oyun çılara ciyazı hava da harekerek direk video yunlarındaki harekette eğlenleri kontrağı imkanı sonra çaktır
+  [12] 91.7% cer 35.9% lid tr 16082827652442578895.wav
+    REF: yerkabuğu yakın tarafta yaklaşık 70 km uzak tarafta ise 100 km kalınlığındadır
+    HYP: yer kabu yekın tarafta yaklaşık 75 kilometre uzak tarafta isi yüz kilometre kalanılını da dır
+  [13] 90.9% cer 26.8% lid tr 9394144658822050352.wav
+    REF: japonyanın nükleer ajansına göre tesiste radyoaktif sezyum ve iyodin tespit edildi
+    HYP: japon yarın nükle arajansına göre tesiste radio aktiv sezcün ve iyi ölün tesplidididin
+  [14] 90.0% cer 39.7% lid tr 11446785038892875951.wav
+    REF: lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi
+    HYP: lakasıyın kışarkıcı rushu kandel golun efliğinde çap başanı söyledi
+  [15] 90.0% cer 23.9% lid tr 14967515431720922082.wav
+    REF: huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor
+    HYP: hunu istefay etti ve kabine de yerine milet fekili etdiği viettirlecek deği vien boşaltırı ekonomi bakanık olturmu milet fekili normun lamin alması becliniyor
+  [16] 90.0% cer 23.9% lid tr 9735709957358674696.wav
+    REF: huhne istifa etti ve kabinede yerine milletvekili ed davey getirilecek daveyin boşalttığı ekonomi bakanı koltuğunu milletvekili norman lambin alması bekleniyor
+    HYP: hugne istifatlı ve kobine de yerine mületmekili et davay gitrillejik davayın bu şaltığı ekonomi bakanı koldunu mületmekilir normalan bun alması ve kniyor
+  [17] 90.0% cer 23.1% lid tr 3821382969495596105.wav
+    REF: lakkha singh şarkıcı raju khandelwalın eşliğinde chhappan bhog bhajanı söyledi
+    HYP: laka singh charkıcı rajou kandel valın işleyinde çapan bug bajanı söyledi
+  [18] 90.0% cer 19.3% lid tr 9443279441624427239.wav
+    REF: başkomiser chandra shekhar solanki sanığın mahkemeye yüzünü gizleyerek çıktığını söyledi
+    HYP: baş komiser chandra sekhar solanki sanın makimiye yüzünün gizliyere tçıktığınısını dedi
+  [19] 89.7% cer 78.9% lid tr 15582687392435515976.wav
+    REF: sosyalleşmenin önemini göstermek için kullanılan en yaygın yöntemlerden birisi büyürken yetişkinler tarafından ihmal yoluyla istemeyerek veya bilerek taciz ederek sosyalleşmesi sağlanan çocukların yer aldığı birkaç talihsiz olaya dikkat çekmektir
+    HYP: soserleşmenün öğremini göstermek iyin kullanılan en yan yün
+  [20] 88.9% cer 40.7% lid tr 1769159075613236297.wav
+    REF: araç aynı gün takriben 12.00 gmtde kaza yerinden kaldırıldı
+    HYP: arak aynı güntak güven on ikusubur gdmd kazayerine kaldırılı

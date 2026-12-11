@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -34,12 +34,15 @@ fn hotkey_error(status: State<HotkeyStatus>) -> Option<String> {
 const VENDOR_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/cactus");
 const FIXTURE_WAV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/test_16k_mono.wav");
 
-// The only WAV format Whistle accepts here. Anything else is rejected before cactus.exe starts.
+// Whistle's native target WAV format; other PCM/float WAVs (and non-WAV files if ffmpeg is on PATH) are converted into a temp file.
 const WAVE_FORMAT_PCM: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const REQUIRED_RATE: u32 = 16_000;
 const REQUIRED_CHANNELS: u16 = 1;
 const REQUIRED_BITS: u16 = 16;
+
+static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // Languages cactus.exe --audio-language accepts for Whistle. "auto" is handled by the UI by omitting the flag.
 const WHISTLE_LANGUAGES: [&str; 7] = ["en", "de", "fr", "es", "it", "nl", "pl"];
@@ -71,16 +74,19 @@ struct TranscriptResult {
     stderr: String,
 }
 
-struct WavFormat {
+struct WavInfo {
     tag: u16,
     channels: u16,
     rate: u32,
     bits: u16,
+    data_offset: u64,
+    data_size: u64,
 }
 
-/// Reads the fmt chunk of a RIFF/WAVE file. Only the header is read, not the audio.
-fn read_wav_format(path: &Path) -> Result<WavFormat, String> {
+/// Reads the fmt and data chunks of a RIFF/WAVE file without loading the audio payload.
+fn read_wav_info(path: &Path) -> Result<WavInfo, String> {
     let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let file_len = f.metadata().map(|m| m.len()).unwrap_or(0);
 
     let mut riff = [0u8; 12];
     f.read_exact(&mut riff)
@@ -89,10 +95,14 @@ fn read_wav_format(path: &Path) -> Result<WavFormat, String> {
         return Err("Not a WAV file: missing RIFF/WAVE header.".to_string());
     }
 
+    let mut fmt_fields: Option<(u16, u16, u32, u16)> = None;
+    let mut data_chunk: Option<(u64, u64)> = None;
+
     loop {
         let mut head = [0u8; 8];
-        f.read_exact(&mut head)
-            .map_err(|_| "Malformed WAV file: no fmt chunk found.".to_string())?;
+        if f.read_exact(&mut head).is_err() {
+            break;
+        }
         let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
 
         if &head[0..4] == b"fmt " {
@@ -108,37 +118,288 @@ fn read_wav_format(path: &Path) -> Result<WavFormat, String> {
             if tag == WAVE_FORMAT_EXTENSIBLE && size >= 26 {
                 tag = u16::from_le_bytes([fmt[24], fmt[25]]);
             }
-            return Ok(WavFormat {
+            fmt_fields = Some((
                 tag,
-                channels: u16::from_le_bytes([fmt[2], fmt[3]]),
-                rate: u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]),
-                bits: u16::from_le_bytes([fmt[14], fmt[15]]),
-            });
+                u16::from_le_bytes([fmt[2], fmt[3]]),
+                u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]),
+                u16::from_le_bytes([fmt[14], fmt[15]]),
+            ));
+            if size & 1 == 1 {
+                let _ = f.seek(SeekFrom::Current(1));
+            }
+        } else if &head[0..4] == b"data" {
+            let pos = f
+                .stream_position()
+                .map_err(|e| format!("Malformed WAV file: {e}"))?;
+            let actual_size = if file_len >= pos {
+                size.min(file_len - pos)
+            } else {
+                size
+            };
+            data_chunk = Some((pos, actual_size));
+            if fmt_fields.is_some() {
+                break;
+            }
+            if f.seek(SeekFrom::Current((size + (size & 1)) as i64)).is_err() {
+                break;
+            }
+        } else {
+            // RIFF chunks are word-aligned: an odd size is followed by one pad byte.
+            if f.seek(SeekFrom::Current((size + (size & 1)) as i64)).is_err() {
+                break;
+            }
         }
 
-        // RIFF chunks are word-aligned: an odd size is followed by one pad byte.
-        f.seek(SeekFrom::Current((size + (size & 1)) as i64))
-            .map_err(|e| format!("Malformed WAV file: {e}"))?;
+        if fmt_fields.is_some() && data_chunk.is_some() {
+            break;
+        }
+    }
+
+    let (tag, channels, rate, bits) =
+        fmt_fields.ok_or_else(|| "Malformed WAV file: no fmt chunk found.".to_string())?;
+    let (data_offset, data_size) =
+        data_chunk.ok_or_else(|| "Malformed WAV file: no data chunk found.".to_string())?;
+
+    Ok(WavInfo {
+        tag,
+        channels,
+        rate,
+        bits,
+        data_offset,
+        data_size,
+    })
+}
+
+pub(crate) fn audio_duration_seconds(path: &Path, use_ffprobe: bool) -> f32 {
+    let is_wav = path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("wav"));
+    if is_wav {
+        if let Ok(info) = read_wav_info(path) {
+            if info.rate > 0 && info.channels > 0 && info.bits > 0 {
+                let bytes_per_sec =
+                    info.rate as f64 * info.channels as f64 * (info.bits as f64 / 8.0);
+                if bytes_per_sec > 0.0 {
+                    return (info.data_size as f64 / bytes_per_sec) as f32;
+                }
+            }
+        }
+        return std::fs::metadata(path).map_or(0, |m| m.len().saturating_sub(44)) as f32 / 32000.0;
+    }
+
+    if use_ffprobe {
+        let mut cmd = Command::new("ffprobe");
+        cmd.args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+        ])
+        .arg(path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = cmd.output() {
+            if out.status.success() {
+                if let Ok(sec) = String::from_utf8_lossy(&out.stdout).trim().parse::<f32>() {
+                    if sec.is_finite() && sec >= 0.0 {
+                        return sec;
+                    }
+                }
+            }
+        }
+    }
+
+    0.0
+}
+
+struct PreparedAudio {
+    path: PathBuf,
+    temp: bool,
+}
+
+impl Drop for PreparedAudio {
+    fn drop(&mut self) {
+        if self.temp {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
-fn validate_whistle_wav(fmt: &WavFormat) -> Result<(), String> {
-    if fmt.tag == WAVE_FORMAT_PCM
-        && fmt.channels == REQUIRED_CHANNELS
-        && fmt.rate == REQUIRED_RATE
-        && fmt.bits == REQUIRED_BITS
-    {
-        return Ok(());
+fn next_temp_wav_path() -> PathBuf {
+    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("whistle_file_{}_{}.wav", std::process::id(), seq))
+}
+
+fn decode_wav_to_mono_f32(path: &Path, info: &WavInfo) -> Result<Vec<f32>, String> {
+    if info.channels == 0 || info.rate == 0 {
+        return Err(format!(
+            "Unsupported WAV format: {} Hz, {} ch.",
+            info.rate, info.channels
+        ));
     }
-    let tag_note = if fmt.tag == WAVE_FORMAT_PCM {
-        String::new()
+    let supported = matches!(
+        (info.tag, info.bits),
+        (WAVE_FORMAT_PCM, 8 | 16 | 24 | 32) | (WAVE_FORMAT_IEEE_FLOAT, 32 | 64)
+    );
+    if !supported {
+        return Err(format!(
+            "Unsupported WAV format: detected {} Hz, {} ch, {}-bit, format tag 0x{:04X}. Whistle requires 16000 Hz, mono, 16-bit PCM WAV (or standard PCM/float WAV).",
+            info.rate, info.channels, info.bits, info.tag
+        ));
+    }
+
+    let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    f.seek(SeekFrom::Start(info.data_offset))
+        .map_err(|e| format!("Cannot read WAV data: {e}"))?;
+    let mut raw = vec![0u8; info.data_size as usize];
+    f.read_exact(&mut raw)
+        .map_err(|e| format!("Truncated WAV data: {e}"))?;
+
+    let bytes_per_sample = (info.bits / 8) as usize;
+    let ch = info.channels as usize;
+    let frame_bytes = bytes_per_sample * ch;
+    let mut mono = Vec::with_capacity(raw.len() / frame_bytes.max(1));
+
+    for frame in raw.chunks_exact(frame_bytes) {
+        let mut sum = 0.0f32;
+        for c in 0..ch {
+            let s = &frame[c * bytes_per_sample..(c + 1) * bytes_per_sample];
+            sum += match (info.tag, info.bits) {
+                (WAVE_FORMAT_PCM, 8) => (s[0] as f32 - 128.0) / 128.0,
+                (WAVE_FORMAT_PCM, 16) => i16::from_le_bytes([s[0], s[1]]) as f32 / 32_768.0,
+                (WAVE_FORMAT_PCM, 24) => {
+                    let v = ((s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16)) << 8 >> 8;
+                    v as f32 / 8_388_608.0
+                }
+                (WAVE_FORMAT_PCM, 32) => {
+                    i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0
+                }
+                (WAVE_FORMAT_IEEE_FLOAT, 32) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+                (WAVE_FORMAT_IEEE_FLOAT, 64) => f64::from_le_bytes([
+                    s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                ]) as f32,
+                _ => 0.0,
+            };
+        }
+        mono.push(sum / ch as f32);
+    }
+
+    Ok(mono)
+}
+
+fn resample_to_16k_i16(mono: &[f32], in_rate: u32) -> Result<Vec<i16>, String> {
+    if mono.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resampled: Vec<f32> = if in_rate == REQUIRED_RATE {
+        mono.to_vec()
     } else {
-        format!(", format tag 0x{:04X}", fmt.tag)
+        use rubato::{FftFixedIn, Resampler};
+        let mut resampler = FftFixedIn::<f32>::new(in_rate as usize, REQUIRED_RATE as usize, 1024, 2, 1)
+            .map_err(|e| format!("Cannot create resampler for {in_rate} Hz: {e}"))?;
+        let delay = resampler.output_delay();
+        let expected_len =
+            ((mono.len() as f64) * (REQUIRED_RATE as f64) / (in_rate as f64)).round() as usize;
+        let mut out16 = Vec::with_capacity(expected_len + delay + 1024);
+        let mut pos = 0usize;
+        let mut tail_rounds = 0usize;
+        while pos < mono.len() || (out16.len() < expected_len + delay && tail_rounds < 16) {
+            if pos >= mono.len() {
+                tail_rounds += 1;
+            }
+            let need = resampler.input_frames_next();
+            let end = (pos + need).min(mono.len());
+            let mut chunk = Vec::with_capacity(need);
+            if pos < mono.len() {
+                chunk.extend_from_slice(&mono[pos..end]);
+            }
+            chunk.resize(need, 0.0);
+            pos = end;
+            let out = resampler
+                .process(&[chunk], None)
+                .map_err(|e| format!("Resampler failed: {e}"))?;
+            out16.extend_from_slice(&out[0]);
+        }
+        let start = delay.min(out16.len());
+        let stop = (start + expected_len).min(out16.len());
+        out16[start..stop].to_vec()
     };
-    Err(format!(
-        "Unsupported WAV format: detected {} Hz, {} ch, {}-bit{tag_note}. Whistle requires {REQUIRED_RATE} Hz, mono, {REQUIRED_BITS}-bit PCM WAV.",
-        fmt.rate, fmt.channels, fmt.bits
-    ))
+
+    Ok(resampled
+        .iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect())
+}
+
+/// Ensures the file is 16 kHz mono 16-bit PCM WAV for cactus.exe, converting into a temp WAV if needed.
+fn prepare_audio_for_whistle(audio: &Path) -> Result<PreparedAudio, String> {
+    let is_wav = audio
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("wav"));
+
+    if is_wav {
+        let info = read_wav_info(audio)?;
+        if info.tag == WAVE_FORMAT_PCM
+            && info.channels == REQUIRED_CHANNELS
+            && info.rate == REQUIRED_RATE
+            && info.bits == REQUIRED_BITS
+        {
+            return Ok(PreparedAudio {
+                path: audio.to_path_buf(),
+                temp: false,
+            });
+        }
+        let mono = decode_wav_to_mono_f32(audio, &info)?;
+        let samples = resample_to_16k_i16(&mono, info.rate)?;
+        let temp_path = next_temp_wav_path();
+        live::write_wav16(&temp_path, &samples)?;
+        return Ok(PreparedAudio {
+            path: temp_path,
+            temp: true,
+        });
+    }
+
+    let temp_path = next_temp_wav_path();
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-v", "error", "-i"])
+        .arg(audio)
+        .args(["-ar", "16000", "-ac", "1", "-f", "wav", "-c:a", "pcm_s16le"])
+        .arg(&temp_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok(PreparedAudio {
+            path: temp_path,
+            temp: true,
+        }),
+        Ok(out) => {
+            let _ = std::fs::remove_file(&temp_path);
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(format!("ffmpeg failed to convert {}: {stderr}", audio.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let ext = audio
+                .extension()
+                .map(|x| format!(".{}", x.to_string_lossy()))
+                .unwrap_or_else(|| "this format".to_string());
+            Err(format!(
+                "Unsupported audio format ({ext}). Whistle supports WAV natively; install ffmpeg on PATH to transcribe other formats."
+            ))
+        }
+        Err(e) => Err(format!("Failed to run ffmpeg: {e}")),
+    }
 }
 
 pub(crate) enum WhistleError {
@@ -324,7 +585,7 @@ async fn transcribe_fixture(app: AppHandle) -> Result<TranscriptResult, String> 
     .map_err(|e| e.to_string())?
 }
 
-/// Validates a user-picked WAV file, then transcribes it with Whistle.
+/// Prepares a user-picked audio file (converting to 16 kHz mono 16-bit WAV if needed), then transcribes it with Whistle.
 #[tauri::command]
 async fn transcribe_audio_file(
     app: AppHandle,
@@ -334,9 +595,8 @@ async fn transcribe_audio_file(
     let allow_commas = live::commas_enabled(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let audio = PathBuf::from(&path);
-        let fmt = read_wav_format(&audio)?;
-        validate_whistle_wav(&fmt)?;
-        run_whistle(&audio, language.as_deref(), None, allow_commas)
+        let prepared = prepare_audio_for_whistle(&audio)?;
+        run_whistle(&prepared.path, language.as_deref(), None, allow_commas)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -372,7 +632,9 @@ pub fn run() {
             hotkey_error,
             live::live_start,
             live::live_stop,
+            live::live_cancel,
             live::live_is_running,
+            live::live_status,
             live::live_debug_config,
             live::live_set_debug_audio,
             live::live_debug_files,

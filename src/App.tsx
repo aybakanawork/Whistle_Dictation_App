@@ -11,9 +11,17 @@ type Model = "tiny" | "base" | "whistle";
 // "active_app" types confirmed text into the focused window. "window" keeps it in this panel only.
 type Destination = "window" | "active_app";
 type VadState = "silence" | "speaking" | "hangover";
-type Status = "Ready" | "Listening" | "Speaking" | "VAD Silence" | "Transcribing" | "Error";
+type Status = "Ready" | "Listening" | "Speaking" | "VAD Silence" | "Finishing" | "Transcribing" | "Error";
 type TextView = "stabilized" | "raw";
 type Tab = "live" | "debug";
+
+// Payload of the live-state event and live_status command.
+type LiveStateEvent = {
+  running: boolean;
+  capturing: boolean;
+  transcribing: boolean;
+  pending_jobs: number;
+};
 
 // Returned by live_debug_files.
 type DebugFile = { name: string; path: string; seconds: number };
@@ -61,6 +69,8 @@ type TickEvent = {
   decode_tps: number;
   raw_text: string;
   lcp_len: number;
+  anchor_offset: number;
+  anchor_method: string;
   committed_count: number;
   committed_new: number;
   tentative_count: number;
@@ -170,6 +180,58 @@ function errorText(err: unknown): string {
   return typeof err === "string" ? err : String(err);
 }
 
+function escapeTableCell(text: string): string {
+  return text.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ").trim();
+}
+
+function formatDebugResultsForAI(
+  files: DebugFile[],
+  results: Record<string, string>,
+  lang: string,
+  sourceDir: string,
+): string {
+  const transcribed = files.filter((f) => {
+    const r = results[f.path];
+    return Boolean(r && r !== "...");
+  });
+  const lines = [
+    `Audio transcriptions (${transcribed.length}/${files.length} files, language: ${lang})`,
+  ];
+  if (sourceDir) {
+    lines.push(`Source: ${sourceDir}`);
+  }
+  lines.push("", "| File | Length (s) | Transcription |", "| --- | --- | --- |");
+  for (const f of transcribed) {
+    lines.push(
+      `| ${escapeTableCell(f.name)} | ${f.seconds.toFixed(1)}s | ${escapeTableCell(results[f.path] ?? "")} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+async function copyTextToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to execCommand fallback if WebView denies Clipboard API.
+    }
+  }
+  const el = document.createElement("textarea");
+  el.value = text;
+  el.setAttribute("readonly", "");
+  el.style.position = "fixed";
+  el.style.opacity = "0";
+  document.body.appendChild(el);
+  el.select();
+  const ok = document.execCommand("copy");
+  document.body.removeChild(el);
+  if (!ok) {
+    throw new Error("Clipboard copy was blocked.");
+  }
+}
+
 function App() {
   const [theme, setTheme] = useState<Theme>("dark");
   const [mode, setMode] = useState<ViewMode>("full");
@@ -186,20 +248,30 @@ function App() {
 
   // Live dictation state, driven by backend events.
   const [live, setLive] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [pendingJobs, setPendingJobs] = useState(0);
   const [liveInfo, setLiveInfo] = useState<LiveInfo | null>(null);
   const [level, setLevel] = useState(0);
   const [vad, setVad] = useState<VadState>("silence");
   const [ticks, setTicks] = useState<TickEvent[]>([]);
   const [segments, setSegments] = useState<Segment[]>([]);
   const sessionRef = useRef(0);
+  // Captures start/stop intent on pointerdown so a stop_on_input mousedown stop
+  // cannot flip `live` to false before mouseup/click and accidentally restart.
+  const pointerActionRef = useRef<"start" | "stop" | null>(null);
+  const startingRef = useRef(false);
 
   // File and fixture runs.
   const [busy, setBusy] = useState<"fixture" | "file" | "batch" | null>(null);
 
-  // Debug audio tab: saved WAVs and their transcripts, keyed by path.
+  // Debug audio tab: saved WAVs (or custom path audio) and their transcripts, keyed by path.
   const [tab, setTab] = useState<Tab>("live");
   const [debugFiles, setDebugFiles] = useState<DebugFile[]>([]);
   const [batchResults, setBatchResults] = useState<Record<string, string>>({});
+  const [debugSourceInput, setDebugSourceInput] = useState("");
+  const [activeDebugPath, setActiveDebugPath] = useState("");
+  const [copiedResults, setCopiedResults] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [result, setResult] = useState<TranscriptResult | null>(null);
   const [audioPath, setAudioPath] = useState("");
 
@@ -215,6 +287,7 @@ function App() {
 
   const latest = ticks.length > 0 ? ticks[ticks.length - 1] : null;
   const lastDebugWav = [...ticks].reverse().find((t) => t.debug_wav !== "")?.debug_wav ?? "";
+  const finishing = !live && transcribing;
   const status: Status = error
     ? "Error"
     : busy
@@ -225,9 +298,26 @@ function App() {
           : vad === "speaking"
             ? "Speaking"
             : "Listening"
-        : "Ready";
+        : finishing
+          ? "Finishing"
+          : "Ready";
+
+  function applyLiveState(st: LiveStateEvent) {
+    setLive(st.capturing);
+    setTranscribing(st.transcribing);
+    setPendingJobs(st.pending_jobs);
+    if (!st.capturing) setVad("silence");
+  }
   const langLabel = language === "auto" ? "auto" : language;
   const audioName = audioPath ? (audioPath.split(/[\\/]/).pop() ?? audioPath) : "";
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   // Backend events. Listeners stay registered for the life of the window.
   useEffect(() => {
@@ -256,9 +346,8 @@ function App() {
         setLevel(e.payload.rms_level);
         setVad(e.payload.vad_state);
       }),
-      listen<{ running: boolean }>("live-state", (e) => {
-        setLive(e.payload.running);
-        if (!e.payload.running) setVad("silence");
+      listen<LiveStateEvent>("live-state", (e) => {
+        applyLiveState(e.payload);
       }),
       listen<string>("live-error", (e) => setError(e.payload)),
       listen<{ total: number }>("live-xrun", (e) => setXruns(e.payload.total)),
@@ -283,11 +372,8 @@ function App() {
     invoke<boolean>("live_commas_config")
       .then(setAllowCommas)
       .catch((err) => setError(errorText(err)));
-    invoke<boolean>("live_is_running")
-      .then((running) => {
-        setLive(running);
-        if (!running) setVad("silence");
-      })
+    invoke<LiveStateEvent>("live_status")
+      .then(applyLiveState)
       .catch((err) => setError(errorText(err)));
   }, []);
 
@@ -331,21 +417,21 @@ function App() {
   }, []);
 
   async function toggleLive() {
+    const action = pointerActionRef.current ?? (live ? "stop" : "start");
+    pointerActionRef.current = null;
     setError("");
-    if (live) {
+    if (action === "stop") {
       try {
         await invoke("live_stop");
-        const stillRunning = await invoke<boolean>("live_is_running");
-        if (!stillRunning) {
-          setLive(false);
-          setVad("silence");
-        }
+        const st = await invoke<LiveStateEvent>("live_status");
+        applyLiveState(st);
       } catch (err) {
         setError(errorText(err));
       }
       return;
     }
-    if (busy) return;
+    if (busy || finishing || startingRef.current) return;
+    startingRef.current = true;
     setXruns(0);
     sessionRef.current += 1;
     try {
@@ -353,6 +439,19 @@ function App() {
         language: language === "auto" ? null : language,
       });
       setLiveInfo(info);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      startingRef.current = false;
+    }
+  }
+
+  async function cancelFinishing() {
+    setError("");
+    try {
+      await invoke("live_cancel");
+      const st = await invoke<LiveStateEvent>("live_status");
+      applyLiveState(st);
     } catch (err) {
       setError(errorText(err));
     }
@@ -413,19 +512,76 @@ function App() {
     );
   }
 
-  async function refreshDebugFiles() {
+  async function refreshDebugFiles(pathOverride?: string) {
+    const target = (pathOverride !== undefined ? pathOverride : activeDebugPath).trim();
+    setError("");
     try {
-      setDebugFiles(await invoke<DebugFile[]>("live_debug_files"));
+      setDebugFiles(
+        await invoke<DebugFile[]>("live_debug_files", {
+          path: target === "" ? null : target,
+        }),
+      );
     } catch (err) {
+      setDebugFiles([]);
       setError(errorText(err));
     }
+  }
+
+  async function applyDebugPath(rawPath: string) {
+    const cleaned = rawPath.trim().replace(/^"+|"+$/g, "").trim();
+    setDebugSourceInput(cleaned);
+    setActiveDebugPath(cleaned);
+    setCopiedResults(false);
+    await refreshDebugFiles(cleaned);
+  }
+
+  async function pickDebugFolder() {
+    let picked: string | null;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: true,
+      });
+    } catch (err) {
+      setError(`Could not open the folder picker: ${errorText(err)}`);
+      return;
+    }
+    if (typeof picked !== "string") return;
+    await applyDebugPath(picked);
+  }
+
+  async function pickDebugFile() {
+    let picked: string | null;
+    try {
+      picked = await open({
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: "Audio files",
+            extensions: ["wav", "mp3", "m4a", "ogg", "opus", "flac", "aac", "wma", "webm"],
+          },
+          { name: "All files", extensions: ["*"] },
+        ],
+      });
+    } catch (err) {
+      setError(`Could not open the file picker: ${errorText(err)}`);
+      return;
+    }
+    if (typeof picked !== "string") return;
+    await applyDebugPath(picked);
   }
 
   // Transcribes the files one after another with the current language. A failure fills that row only.
   async function transcribeAll() {
     setBusy("batch");
     setError("");
-    setBatchResults({});
+    setCopiedResults(false);
+    setBatchResults((prev) => {
+      const next = { ...prev };
+      for (const f of debugFiles) delete next[f.path];
+      return next;
+    });
     for (const f of debugFiles) {
       setBatchResults((prev) => ({ ...prev, [f.path]: "..." }));
       let text: string;
@@ -441,6 +597,24 @@ function App() {
       setBatchResults((prev) => ({ ...prev, [f.path]: text }));
     }
     setBusy(null);
+  }
+
+  async function copyDebugResults() {
+    const sourceDir = activeDebugPath || debugAudio?.dir || "";
+    const text = formatDebugResultsForAI(debugFiles, batchResults, langLabel, sourceDir);
+    try {
+      await copyTextToClipboard(text);
+      setCopiedResults(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedResults(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch (err) {
+      setError(`Could not copy results: ${errorText(err)}`);
+    }
   }
 
   function clearAll() {
@@ -483,9 +657,11 @@ function App() {
     ? "Transcribing..."
     : live
       ? "Listening. Speak, and text appears every 2 seconds."
-      : "Press Start live dictation, or run a file or the fixture.";
+      : finishing
+        ? "Finishing transcription of trailing speech..."
+        : "Press Start live dictation, or run a file or the fixture.";
 
-  const controlsLocked = live || busy !== null;
+  const controlsLocked = live || finishing || busy !== null;
 
   if (mode === "hidden") {
     return (
@@ -535,7 +711,7 @@ function App() {
           />
           <span className="dot" data-status={status} aria-hidden="true" />
           <span className="vad" data-state={live ? vad : "off"}>
-            {live ? `VAD: ${vad}` : "Off"}
+            {live ? `VAD: ${vad}` : finishing ? "Finishing..." : "Off"}
           </span>
           <div className="pill-text">
             {last ? (
@@ -543,12 +719,31 @@ function App() {
                 {last.confirmed} <span className="draft">{last.tentative}</span>
               </>
             ) : (
-              "Waiting for speech"
+              finishing ? "Finishing transcription..." : "Waiting for speech"
             )}
           </div>
-          <button type="button" className="btn" onClick={() => void toggleLive()} disabled={busy !== null && !live}>
-            {live ? "Stop" : "Start"}
+          <button
+            type="button"
+            className="btn"
+            onPointerDown={() => {
+              pointerActionRef.current = live ? "stop" : "start";
+            }}
+            onPointerCancel={() => {
+              pointerActionRef.current = null;
+            }}
+            onKeyDown={() => {
+              pointerActionRef.current = null;
+            }}
+            onClick={() => void toggleLive()}
+            disabled={finishing || (busy !== null && !live)}
+          >
+            {live ? "Stop" : finishing ? "Finishing..." : "Start"}
           </button>
+          {finishing && (
+            <button type="button" className="btn btn-ghost" onClick={() => void cancelFinishing()}>
+              Cancel
+            </button>
+          )}
           <button type="button" className="btn btn-ghost" onClick={() => setMode("full")}>
             Expand
           </button>
@@ -599,13 +794,13 @@ function App() {
           <div className="canvas-head">
             <span>
               Live transcript | {langLabel}
-              {live &&
+              {(live || finishing) &&
                 destination === "active_app" &&
                 (typingStatus.startsWith("skipped")
                   ? " | paused: this window has focus"
                   : " | typing into the focused app")}
             </span>
-            <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={live || busy !== null}>
+            <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={controlsLocked}>
               Clear
             </button>
           </div>
@@ -613,6 +808,12 @@ function App() {
           {error && (
             <p className="error" role="alert">
               {error}
+            </p>
+          )}
+          {finishing && !error && (
+            <p className="notice" role="status">
+              Finishing transcription... Mic stopped; draining {pendingJobs}{" "}
+              {pendingJobs === 1 ? "decode job" : "decode jobs"} to confirm trailing words.
             </p>
           )}
           {typingStatus.startsWith("failed") && !error && (
@@ -692,11 +893,25 @@ function App() {
             <button
               type="button"
               className={live ? "btn" : "btn btn-primary"}
+              onPointerDown={() => {
+                pointerActionRef.current = live ? "stop" : "start";
+              }}
+              onPointerCancel={() => {
+                pointerActionRef.current = null;
+              }}
+              onKeyDown={() => {
+                pointerActionRef.current = null;
+              }}
               onClick={() => void toggleLive()}
-              disabled={busy !== null}
+              disabled={busy !== null || finishing}
             >
-              {live ? "Stop live dictation" : "Start live dictation"}
+              {live ? "Stop live dictation" : finishing ? "Finishing transcription..." : "Start live dictation"}
             </button>
+            {finishing && (
+              <button type="button" className="btn btn-ghost" onClick={() => void cancelFinishing()}>
+                Cancel
+              </button>
+            )}
             <button type="button" className="btn" onClick={testFixture} disabled={controlsLocked}>
               {busy === "fixture" ? "Transcribing..." : "Test Whistle Fixture"}
             </button>
@@ -755,6 +970,8 @@ function App() {
                 <dl>
                   <dt>LocalAgreement-2</dt>
                   <dd>lcp_len {latest ? latest.lcp_len : "-"}</dd>
+                  <dd>anchor_method {latest ? latest.anchor_method : "-"}</dd>
+                  <dd>anchor_offset {latest ? latest.anchor_offset : "-"}</dd>
                   <dd>committed_count {latest ? latest.committed_count : "-"}</dd>
                   <dd>committed_new {latest ? latest.committed_new : "-"}</dd>
                   <dd>tentative_count {latest ? latest.tentative_count : "-"}</dd>
@@ -774,6 +991,7 @@ function App() {
                         <th scope="col">VAD</th>
                         <th scope="col">ms</th>
                         <th scope="col">Queued</th>
+                        <th scope="col">Anchor</th>
                         <th scope="col">LCP</th>
                         <th scope="col">+Commit</th>
                         <th scope="col">Tent.</th>
@@ -792,6 +1010,7 @@ function App() {
                             <td>{t.vad_state}</td>
                             <td>{t.process_ms}</td>
                             <td>{t.queued_ticks}</td>
+                            <td>{t.anchor_method}@{t.anchor_offset}</td>
                             <td>{t.lcp_len}</td>
                             <td>{t.committed_new}</td>
                             <td>{t.tentative_count}</td>
@@ -829,11 +1048,17 @@ function App() {
           </details>
         </main>
 
-        {tab === "debug" && (
+        {tab === "debug" && (() => {
+          const hasBatchResults = debugFiles.some((f) => {
+            const r = batchResults[f.path];
+            return Boolean(r && r !== "...");
+          });
+          return (
           <main className="main-col">
             <div className="canvas-head">
               <span>
-                Debug audio | {debugFiles.length} files | {langLabel}
+                Debug audio | {debugFiles.length} {debugFiles.length === 1 ? "file" : "files"} | {langLabel}
+                {activeDebugPath ? " | custom path" : ""}
               </span>
               <span className="row-wrap">
                 <button type="button" className="btn btn-ghost" onClick={() => void refreshDebugFiles()} disabled={busy !== null}>
@@ -841,13 +1066,76 @@ function App() {
                 </button>
                 <button
                   type="button"
+                  className="btn"
+                  onClick={() => void copyDebugResults()}
+                  disabled={!hasBatchResults}
+                  title="Copy file names, lengths, and transcriptions to paste into an AI model"
+                >
+                  {copiedResults ? "Copied!" : "Copy results"}
+                </button>
+                <button
+                  type="button"
                   className="btn btn-primary"
                   onClick={() => void transcribeAll()}
-                  disabled={live || busy !== null || debugFiles.length === 0}
+                  disabled={controlsLocked || debugFiles.length === 0}
                 >
                   {busy === "batch" ? "Transcribing..." : "Transcribe all"}
                 </button>
               </span>
+            </div>
+            <div className="path-bar">
+              <input
+                type="text"
+                className="path-input"
+                value={debugSourceInput}
+                onChange={(e) => setDebugSourceInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && busy === null) {
+                    void applyDebugPath(debugSourceInput);
+                  }
+                }}
+                placeholder={
+                  debugAudio?.dir
+                    ? `Default: ${debugAudio.dir} (or paste any folder / audio file path)`
+                    : "Paste any folder or audio file path"
+                }
+                aria-label="Audio folder or file path"
+                disabled={busy !== null}
+              />
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void applyDebugPath(debugSourceInput)}
+                disabled={busy !== null}
+              >
+                Load
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void pickDebugFolder()}
+                disabled={busy !== null}
+              >
+                Folder...
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void pickDebugFile()}
+                disabled={busy !== null}
+              >
+                File...
+              </button>
+              {(activeDebugPath !== "" || debugSourceInput !== "") && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => void applyDebugPath("")}
+                  disabled={busy !== null}
+                >
+                  Default
+                </button>
+              )}
             </div>
             {live && (
               <p className="notice" role="status">
@@ -861,8 +1149,10 @@ function App() {
             )}
             <div className="tick-log" style={{ maxHeight: "none" }} role="region" aria-label="Saved debug audio">
               {debugFiles.length === 0 ? (
-                <p className="muted">
-                  No saved audio yet. Turn on Save debug audio in Settings and dictate. Folder: {debugAudio?.dir ?? "-"}
+                <p className="muted" style={{ padding: "12px" }}>
+                  {activeDebugPath
+                    ? `No audio files found at: ${activeDebugPath}`
+                    : `No saved audio yet. Turn on Save debug audio in Settings and dictate. Folder: ${debugAudio?.dir ?? "-"}`}
                 </p>
               ) : (
                 <table>
@@ -886,7 +1176,8 @@ function App() {
               )}
             </div>
           </main>
-        )}
+          );
+        })()}
 
         {settingsOpen && (
           <aside id="settings-panel" className="settings" aria-label="Settings">
@@ -921,7 +1212,7 @@ function App() {
                 id="lang"
                 value={language}
                 onChange={(e) => setLanguage(e.target.value)}
-                disabled={live}
+                disabled={live || finishing}
               >
                 {LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>

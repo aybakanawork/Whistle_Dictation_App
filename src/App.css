@@ -128,7 +128,9 @@ summary:focus-visible,
 }
 
 .dot[data-status="Transcribing"],
-.chip[data-status="Transcribing"] .dot {
+.chip[data-status="Transcribing"] .dot,
+.dot[data-status="Finishing"],
+.chip[data-status="Finishing"] .dot {
   background: var(--accent);
   animation: pulse 1.2s ease-in-out infinite;
 }
@@ -758,4 +760,28 @@ kbd {
 .wrap {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+.path-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.path-input {
+  flex: 1 1 280px;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.path-input::placeholder {
+  color: var(--muted);
+  font-family: system-ui, "Segoe UI", Inter, sans-serif;
 }
