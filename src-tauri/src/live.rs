@@ -4,6 +4,7 @@
 //! -> one decoder thread that runs cactus.exe every 2 s while speech is active
 //! -> LocalAgreement-2 -> events for the UI.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -153,6 +154,8 @@ pub struct LiveState {
     // Set when a key or mouse press ended the session. Stops typing for the final flush.
     input_stopped: AtomicBool,
     pub(crate) allow_commas: AtomicBool,
+    pub(crate) selected_language: Mutex<Option<String>>,
+    pub(crate) file_busy: AtomicBool,
 }
 
 impl LiveState {
@@ -170,7 +173,54 @@ impl LiveState {
             inject: Arc::new(AtomicBool::new(INJECT_DEFAULT)),
             input_stopped: AtomicBool::new(false),
             allow_commas: AtomicBool::new(ALLOW_COMMAS_DEFAULT),
+            selected_language: Mutex::new(None),
+            file_busy: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn set_language(&self, language: Option<String>) -> Result<(), String> {
+        let normalized = language
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s != "auto");
+        crate::validate_language(normalized.as_deref())?;
+        let mut slot = self
+            .selected_language
+            .lock()
+            .map_err(|_| "Language lock poisoned".to_string())?;
+        *slot = normalized;
+        Ok(())
+    }
+
+    pub(crate) fn language(&self) -> Option<String> {
+        self.selected_language
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    pub(crate) fn try_begin_file_job(&self) -> Result<(), String> {
+        if self.capturing.load(Ordering::SeqCst) || self.transcribing.load(Ordering::SeqCst) {
+            return Err("Stop live dictation before transcribing a file.".to_string());
+        }
+        if self.file_busy.swap(true, Ordering::SeqCst) {
+            return Err("Another file transcription is already running.".to_string());
+        }
+        if self.capturing.load(Ordering::SeqCst) || self.transcribing.load(Ordering::SeqCst) {
+            self.file_busy.store(false, Ordering::SeqCst);
+            return Err("Stop live dictation before transcribing a file.".to_string());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn end_file_job(&self) {
+        self.file_busy.store(false, Ordering::SeqCst);
+    }
+
+    pub(crate) fn can_start_live(&self) -> Result<(), String> {
+        if self.file_busy.load(Ordering::SeqCst) {
+            return Err("A file transcription is currently running.".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -254,9 +304,17 @@ fn ffprobe_available() -> bool {
 
 // Lists saved debug WAVs by default, or audio files from a custom folder/file path.
 #[tauri::command]
-pub fn live_debug_files(app: AppHandle, path: Option<String>) -> Result<Vec<DebugFile>, String> {
+pub async fn live_debug_files(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<Vec<DebugFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || collect_debug_files(&app, path.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn collect_debug_files(app: &AppHandle, path: Option<&str>) -> Result<Vec<DebugFile>, String> {
     let custom = path
-        .as_deref()
         .map(|s| s.trim().trim_matches('"').trim())
         .filter(|s| !s.is_empty());
 
@@ -265,7 +323,7 @@ pub fn live_debug_files(app: AppHandle, path: Option<String>) -> Result<Vec<Debu
 
     match custom {
         None => {
-            let dir = debug_dir(&app)?;
+            let dir = debug_dir(app)?;
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 return Ok(Vec::new()); // folder not created yet
             };
@@ -399,23 +457,69 @@ fn request_cancel(app: &AppHandle) {
 // Virtual-key codes used by the stop-on-input watch.
 const VK_SPACE: u16 = 0x20;
 const VK_MENU: u16 = 0x12; // Alt
+const VK_CAPITAL: u16 = 0x14; // Caps Lock
+const VK_NUMLOCK: u16 = 0x90;
+const VK_SCROLL: u16 = 0x91;
 // SendInput sends our own typed text as VK_PACKET. That is not a physical key, so it is ignored.
 const VK_PACKET: u16 = 0xE7;
+// Ignore presses during the first 450 ms so Alt+Space key-release skew never cancels a new session.
+const INPUT_STOP_GRACE: Duration = Duration::from_millis(450);
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetAsyncKeyState(v_key: i32) -> i16;
 }
 
-// Ends the session as soon as the user presses a key or a mouse button. Polled, not hooked:
-// GetAsyncKeyState reports any press since the previous call, so a quick tap is still seen.
+pub(crate) fn should_count_vk(vk: u16, alt_down: bool) -> bool {
+    if vk == 0 || vk > 0xFE {
+        return false;
+    }
+    if MODIFIER_KEYS.contains(&vk) || vk == VK_PACKET {
+        return false;
+    }
+    if vk == VK_SPACE && alt_down {
+        return false;
+    }
+    if matches!(vk, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL) {
+        return false;
+    }
+    // Exclude browser/media/app-launch keys and reserved/unassigned Win32 VK ranges.
+    if matches!(
+        vk,
+        0x07
+            | 0x0A..=0x0B
+            | 0x0E..=0x0F
+            | 0x15..=0x1A
+            | 0x1C..=0x1F
+            | 0x3A..=0x40
+            | 0x5E
+            | 0x88..=0x8F
+            | 0x97..=0x9F
+            | 0xA6..=0xB7
+            | 0xB8..=0xB9
+            | 0xC1..=0xDA
+            | 0xE8
+            | 0xF6..=0xFE
+    ) {
+        return false;
+    }
+    true
+}
+
+// Ends the session as soon as the user presses a key or a mouse button outside this app.
+// Polled, not hooked: GetAsyncKeyState reports any press since the previous call.
 fn stop_on_input(app: AppHandle) {
     let state = app.state::<LiveState>();
+    let started = Instant::now();
     // Drop presses from before the watch began, such as the Alt+Space that started the session.
     input_pressed();
     while state.capturing.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(30));
-        if input_pressed() {
+        let pressed = input_pressed();
+        if started.elapsed() < INPUT_STOP_GRACE || own_window_focused(&app) {
+            continue;
+        }
+        if pressed {
             // Set before stopping. The final flush still shows in the panel, but is not typed into
             // whatever window the user just moved to.
             state.input_stopped.store(true, Ordering::SeqCst);
@@ -425,7 +529,7 @@ fn stop_on_input(app: AppHandle) {
     }
 }
 
-// True if a non-modifier key or mouse button was pressed since the last call.
+// True if a qualifying key or mouse button was pressed since the last call.
 fn input_pressed() -> bool {
     // Alt+Space is the dictation hotkey, so its Space press does not count.
     let alt_down = unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } < 0;
@@ -433,10 +537,7 @@ fn input_pressed() -> bool {
     // Read every key on each call, so each press is consumed exactly once.
     for vk in 1..=0xFE_u16 {
         let bits = unsafe { GetAsyncKeyState(i32::from(vk)) };
-        let counts = (bits & 1) != 0
-            && !MODIFIER_KEYS.contains(&vk)
-            && vk != VK_PACKET
-            && !(vk == VK_SPACE && alt_down);
+        let counts = (bits & 1) != 0 && should_count_vk(vk, alt_down);
         pressed |= counts;
     }
     pressed
@@ -445,15 +546,27 @@ fn input_pressed() -> bool {
 /// Global hotkey handler. Starts or stops dictation without moving focus to this window,
 /// so the app you are typing into keeps the keyboard.
 pub fn toggle_from_hotkey(app: AppHandle) {
-    if app.state::<LiveState>().capturing.load(Ordering::SeqCst) {
+    let state = app.state::<LiveState>();
+    if state.capturing.load(Ordering::SeqCst) {
         request_stop(&app);
     } else {
+        let language = state.language();
         thread::spawn(move || {
-            if let Err(e) = start(app.clone(), None) {
+            if let Err(e) = start(app.clone(), language) {
                 let _ = app.emit("live-error", e);
             }
         });
     }
+}
+
+#[tauri::command]
+pub fn live_language_config(app: AppHandle) -> Option<String> {
+    app.state::<LiveState>().language()
+}
+
+#[tauri::command]
+pub fn live_set_language(app: AppHandle, language: Option<String>) -> Result<(), String> {
+    app.state::<LiveState>().set_language(language)
 }
 
 // Whether commas are kept in the text. Used by live decodes and the file commands.
@@ -527,7 +640,12 @@ impl Drop for DecoderGuard {
 }
 
 fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
+    let language = language
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "auto");
+    crate::validate_language(language.as_deref())?;
     let state = app.state::<LiveState>();
+    state.can_start_live()?;
     // Resolve the debug folder before claiming the session, so a path error cannot leave it stuck.
     let debug = DebugSink {
         enabled: state.debug_audio.clone(),
@@ -535,6 +653,10 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     };
     if state.capturing.swap(true, Ordering::SeqCst) {
         return Err("Live dictation is already running.".to_string());
+    }
+    if state.file_busy.load(Ordering::SeqCst) {
+        state.capturing.store(false, Ordering::SeqCst);
+        return Err("A file transcription is currently running.".to_string());
     }
     if state.transcribing.load(Ordering::SeqCst) {
         state.capturing.store(false, Ordering::SeqCst);
@@ -683,6 +805,7 @@ fn pipeline_thread(
     }
 
     let mut pipe = Pipeline::new(app.clone(), job_tx, pending_jobs);
+    let _ = app.emit("live-info", info.clone());
     let _ = ready.send(Ok(info));
     capture_guard.emit_stop = true;
     emit_state(&app);
@@ -894,18 +1017,122 @@ fn run_loop(
     }
 }
 
+// Consecutive speech frames required to open an utterance (3 * 30 ms = 90 ms).
+const VAD_ONSET_FRAMES: usize = 3;
+// Rolling window for continuous low-percentile noise floor estimation (~7.5 s at 30 ms/frame).
+const VAD_FLOOR_WINDOW: usize = 250;
+const VAD_FLOOR_MIN: f32 = 0.0005;
+const VAD_FLOOR_MAX: f32 = 0.025;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VadTransition {
+    None,
+    UtteranceStarted,
+    UtteranceEnded,
+}
+
+struct VadTracker {
+    state: VadState,
+    floor: f32,
+    rms_history: VecDeque<f32>,
+    onset_run: usize,
+    silence_run: usize,
+}
+
+impl VadTracker {
+    fn new() -> Self {
+        Self {
+            state: VadState::Silence,
+            floor: 0.001,
+            rms_history: VecDeque::with_capacity(VAD_FLOOR_WINDOW),
+            onset_run: 0,
+            silence_run: 0,
+        }
+    }
+
+    fn update_floor(&mut self, rms: f32) {
+        if self.rms_history.len() == VAD_FLOOR_WINDOW {
+            self.rms_history.pop_front();
+        }
+        self.rms_history.push_back(rms);
+
+        let target = if self.rms_history.len() < 10 && self.state == VadState::Silence {
+            rms.clamp(VAD_FLOOR_MIN, VAD_FLOOR_MAX)
+        } else {
+            let mut sorted: Vec<f32> = self.rms_history.iter().copied().collect();
+            sorted.sort_by(f32::total_cmp);
+            let idx = sorted.len() / 20;
+            sorted[idx].clamp(VAD_FLOOR_MIN, VAD_FLOOR_MAX)
+        };
+        let alpha = if target < self.floor { 0.10 } else { 0.02 };
+        self.floor = (1.0 - alpha) * self.floor + alpha * target;
+    }
+
+    fn step(&mut self, rms: f32, frame_len: usize) -> (bool, VadTransition) {
+        let enter_thresh = (self.floor * 3.0).max(0.01);
+        let stay_thresh = (self.floor * 2.2).max(0.007);
+        let speech = match self.state {
+            VadState::Silence => rms > enter_thresh,
+            VadState::Speaking | VadState::Hangover => rms > stay_thresh,
+        };
+        self.update_floor(rms);
+
+        let transition = match self.state {
+            VadState::Silence => {
+                if speech {
+                    self.onset_run += 1;
+                    if self.onset_run >= VAD_ONSET_FRAMES {
+                        self.state = VadState::Speaking;
+                        self.onset_run = 0;
+                        self.silence_run = 0;
+                        VadTransition::UtteranceStarted
+                    } else {
+                        VadTransition::None
+                    }
+                } else {
+                    self.onset_run = 0;
+                    VadTransition::None
+                }
+            }
+            VadState::Speaking => {
+                if !speech {
+                    self.state = VadState::Hangover;
+                    self.silence_run = frame_len;
+                }
+                VadTransition::None
+            }
+            VadState::Hangover => {
+                if speech {
+                    self.state = VadState::Speaking;
+                    self.silence_run = 0;
+                    VadTransition::None
+                } else {
+                    self.silence_run += frame_len;
+                    if self.silence_run >= UTTERANCE_END {
+                        self.state = VadState::Silence;
+                        self.silence_run = 0;
+                        self.onset_run = 0;
+                        VadTransition::UtteranceEnded
+                    } else {
+                        VadTransition::None
+                    }
+                }
+            }
+        };
+
+        (speech, transition)
+    }
+}
+
 struct Pipeline {
     app: AppHandle,
     jobs: Sender<Job>,
     in_flight: Arc<AtomicUsize>,
-    state: VadState,
-    floor: f32,
+    vad: VadTracker,
     rms: f32,
     preroll: Vec<i16>,
     buf: Vec<i16>,
     utterance: u64,
-    // Consecutive silent samples while in Hangover.
-    silence_run: usize,
     last_speech_ms: u64,
     tick: u64,
     last_tick: Instant,
@@ -919,13 +1146,11 @@ impl Pipeline {
             app,
             jobs,
             in_flight,
-            state: VadState::Silence,
-            floor: 0.001,
+            vad: VadTracker::new(),
             rms: 0.0,
             preroll: Vec::new(),
             buf: Vec::new(),
             utterance: 0,
-            silence_run: 0,
             last_speech_ms: 0,
             tick: 0,
             last_tick: Instant::now(),
@@ -937,51 +1162,34 @@ impl Pipeline {
     fn on_frame(&mut self, frame: &[f32]) {
         let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
         self.rms = rms;
-        // ponytail: fixed threshold above a slow noise floor. Tune it from the level meter and tick log.
-        let speech = rms > (self.floor * 3.0).max(0.01);
+        // Require consecutive onset frames before opening an utterance and adapt floor continuously.
+        let (speech, transition) = self.vad.step(rms, frame.len());
         if speech {
             self.last_speech_ms = unix_ms();
         }
         let pcm: Vec<i16> = frame.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
 
-        match self.state {
-            VadState::Silence => {
-                if speech {
-                    self.start_utterance();
-                    self.buf.extend_from_slice(&pcm);
-                    self.state = VadState::Speaking;
-                } else {
-                    self.floor = 0.95 * self.floor + 0.05 * rms;
+        match transition {
+            VadTransition::UtteranceStarted => {
+                self.start_utterance();
+                self.buf.extend_from_slice(&pcm);
+            }
+            VadTransition::UtteranceEnded => {
+                self.buf.extend_from_slice(&pcm);
+                self.end_utterance();
+            }
+            VadTransition::None => {
+                if self.vad.state == VadState::Silence {
                     self.preroll.extend_from_slice(&pcm);
                     let excess = self.preroll.len().saturating_sub(PREROLL);
                     self.preroll.drain(..excess);
-                }
-            }
-            VadState::Speaking => {
-                self.buf.extend_from_slice(&pcm);
-                if !speech {
-                    self.state = VadState::Hangover;
-                    self.silence_run = frame.len();
-                }
-            }
-            VadState::Hangover => {
-                self.buf.extend_from_slice(&pcm);
-                if speech {
-                    self.state = VadState::Speaking;
-                    self.silence_run = 0;
                 } else {
-                    // Breaths and short pauses stay in the same utterance. Only long silence ends it.
-                    self.silence_run += frame.len();
-                    if self.silence_run >= UTTERANCE_END {
-                        self.end_utterance();
-                        self.state = VadState::Silence;
-                        self.silence_run = 0;
-                    }
+                    self.buf.extend_from_slice(&pcm);
                 }
             }
         }
 
-        if self.state != VadState::Silence && self.buf.len() >= MAX_WINDOW {
+        if self.vad.state != VadState::Silence && self.buf.len() >= MAX_WINDOW {
             self.cut_window();
         }
 
@@ -992,7 +1200,7 @@ impl Pipeline {
                 "live-level",
                 LevelEvent {
                     rms_level: rms,
-                    vad_state: self.state,
+                    vad_state: self.vad.state,
                 },
             );
         }
@@ -1003,7 +1211,6 @@ impl Pipeline {
         // Unix milliseconds keep ids unique across sessions, so the UI never merges two utterances.
         self.utterance = unix_ms().max(self.utterance + 1);
         self.buf = std::mem::take(&mut self.preroll);
-        self.silence_run = 0;
         self.last_tick = Instant::now();
         timing_log(&format!(
             "utterance_start utt={} preroll_samples={}",
@@ -1039,7 +1246,10 @@ impl Pipeline {
     // Sends a 2 s tick while speech is active. Ticks pause after PAUSE_HANG of silence.
     // Skipped while the previous decode is still running.
     fn maybe_tick(&mut self) {
-        if self.state == VadState::Silence || self.buf.is_empty() || self.silence_run >= PAUSE_HANG {
+        if self.vad.state == VadState::Silence
+            || self.buf.is_empty()
+            || self.vad.silence_run >= PAUSE_HANG
+        {
             return;
         }
         if self.last_tick.elapsed() < TICK {
@@ -1065,7 +1275,7 @@ impl Pipeline {
             final_flush,
             queued_ticks,
             rms_level: self.rms,
-            vad_state: self.state,
+            vad_state: self.vad.state,
             xruns: self.xruns,
             speech_end_ms: self.last_speech_ms,
         };
@@ -1144,7 +1354,9 @@ fn decoder_thread(
                     "decode_start utt={} tick={} window_sec={:.2} final_flush={}",
                     job.utterance, job.tick, window_sec, job.final_flush
                 ));
+                let vendor_dir = crate::resolve_vendor_dir(&app);
                 let result = crate::run_whistle_cancellable(
+                    &vendor_dir,
                     &target,
                     language.as_deref(),
                     Some(LIVE_THREADS),
@@ -1321,4 +1533,90 @@ pub(crate) fn write_wav16(path: &Path, samples: &[i16]) -> Result<(), String> {
         out.extend_from_slice(&s.to_le_bytes());
     }
     std::fs::write(path, out).map_err(|e| format!("Cannot write the live audio buffer: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_state_persists_and_validates_selected_language() {
+        let state = LiveState::new();
+        assert_eq!(state.language(), None);
+
+        state.set_language(Some("de".to_string())).unwrap();
+        assert_eq!(state.language().as_deref(), Some("de"));
+
+        state.set_language(Some("auto".to_string())).unwrap();
+        assert_eq!(state.language(), None);
+
+        state.set_language(Some("".to_string())).unwrap();
+        assert_eq!(state.language(), None);
+
+        let err = state.set_language(Some("xx".to_string())).unwrap_err();
+        assert!(err.contains("Unsupported language code"));
+        assert_eq!(state.language(), None);
+    }
+
+    #[test]
+    fn file_transcription_and_live_start_are_mutually_exclusive() {
+        let state = LiveState::new();
+        state.try_begin_file_job().unwrap();
+        assert!(state.can_start_live().is_err());
+        assert!(state.try_begin_file_job().is_err());
+
+        state.end_file_job();
+        assert!(state.can_start_live().is_ok());
+
+        state.capturing.store(true, Ordering::SeqCst);
+        assert!(state.try_begin_file_job().is_err());
+        state.capturing.store(false, Ordering::SeqCst);
+
+        state.transcribing.store(true, Ordering::SeqCst);
+        assert!(state.try_begin_file_job().is_err());
+        state.transcribing.store(false, Ordering::SeqCst);
+        assert!(state.try_begin_file_job().is_ok());
+    }
+
+    #[test]
+    fn should_count_vk_filters_modifiers_locks_and_media_keys() {
+        assert!(!should_count_vk(0x14, false)); // VK_CAPITAL
+        assert!(!should_count_vk(0x90, false)); // VK_NUMLOCK
+        assert!(!should_count_vk(0xAF, false)); // VK_VOLUME_UP
+        assert!(!should_count_vk(0x10, false)); // VK_SHIFT
+        assert!(!should_count_vk(VK_PACKET, false));
+        assert!(!should_count_vk(VK_SPACE, true)); // Alt+Space hotkey
+        assert!(should_count_vk(VK_SPACE, false));
+        assert!(should_count_vk(0x41, false)); // 'A'
+        assert!(should_count_vk(0x01, false)); // VK_LBUTTON
+    }
+
+    #[test]
+    fn vad_rejects_single_frame_spike_and_adapts_floor_during_hangover() {
+        let mut vad = VadTracker::new();
+
+        // Single 30 ms click above threshold must not start an utterance.
+        let (_, tr1) = vad.step(0.08, FRAME);
+        assert_eq!(tr1, VadTransition::None);
+        assert_eq!(vad.state, VadState::Silence);
+
+        // Following quiet frame resets onset_run.
+        let (_, tr2) = vad.step(0.001, FRAME);
+        assert_eq!(tr2, VadTransition::None);
+        assert_eq!(vad.state, VadState::Silence);
+
+        // Sustained 3-frame speech opens the utterance.
+        assert_eq!(vad.step(0.08, FRAME).1, VadTransition::None);
+        assert_eq!(vad.step(0.08, FRAME).1, VadTransition::None);
+        assert_eq!(vad.step(0.08, FRAME).1, VadTransition::UtteranceStarted);
+        assert_eq!(vad.state, VadState::Speaking);
+
+        // If ambient noise rises to 0.015 while active, floor adapts upward across frames
+        // instead of remaining frozen at 0.001, allowing Hangover/Silence to close cleanly.
+        let initial_floor = vad.floor;
+        for _ in 0..VAD_FLOOR_WINDOW {
+            vad.step(0.015, FRAME);
+        }
+        assert!(vad.floor > initial_floor * 5.0);
+    }
 }

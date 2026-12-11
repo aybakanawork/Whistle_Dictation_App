@@ -29,10 +29,49 @@ fn hotkey_error(status: State<HotkeyStatus>) -> Option<String> {
     status.0.clone()
 }
 
-// Resolved at compile time from the crate root.
-// ponytail: dev-only paths. Release bundles do not ship vendor/ or fixtures/ yet.
+// Dev-only fallbacks; release builds resolve bundled resources via resource_dir().
 const VENDOR_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/vendor/cactus");
 const FIXTURE_WAV: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/test_16k_mono.wav");
+
+fn resolve_vendor_dir_from(resource_dir: Option<&Path>, exe_dir: Option<&Path>, dev_dir: &Path) -> PathBuf {
+    let candidates = [
+        resource_dir.map(|d| d.join("vendor").join("cactus")),
+        exe_dir.map(|d| d.join("vendor").join("cactus")),
+        exe_dir.map(|d| d.join("resources").join("vendor").join("cactus")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.join("cactus.exe").is_file() && candidate.join("whistle.cact").is_file() {
+            return candidate;
+        }
+    }
+    dev_dir.to_path_buf()
+}
+
+fn resolve_fixture_wav_from(resource_dir: Option<&Path>, exe_dir: Option<&Path>, dev_file: &Path) -> PathBuf {
+    let candidates = [
+        resource_dir.map(|d| d.join("fixtures").join("test_16k_mono.wav")),
+        exe_dir.map(|d| d.join("fixtures").join("test_16k_mono.wav")),
+        exe_dir.map(|d| d.join("resources").join("fixtures").join("test_16k_mono.wav")),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    dev_file.to_path_buf()
+}
+
+pub(crate) fn resolve_vendor_dir(app: &AppHandle) -> PathBuf {
+    let res = app.path().resource_dir().ok();
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_vendor_dir_from(res.as_deref(), exe.as_deref(), Path::new(VENDOR_DIR))
+}
+
+fn resolve_fixture_wav(app: &AppHandle) -> PathBuf {
+    let res = app.path().resource_dir().ok();
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    resolve_fixture_wav_from(res.as_deref(), exe.as_deref(), Path::new(FIXTURE_WAV))
+}
 
 // Whistle's native target WAV format; other PCM/float WAVs (and non-WAV files if ffmpeg is on PATH) are converted into a temp file.
 const WAVE_FORMAT_PCM: u16 = 1;
@@ -46,6 +85,15 @@ static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
 // Languages cactus.exe --audio-language accepts for Whistle. "auto" is handled by the UI by omitting the flag.
 const WHISTLE_LANGUAGES: [&str; 7] = ["en", "de", "fr", "es", "it", "nl", "pl"];
+
+pub(crate) fn validate_language(language: Option<&str>) -> Result<(), String> {
+    if let Some(lang) = language {
+        if !WHISTLE_LANGUAGES.contains(&lang) {
+            return Err(format!("Unsupported language code: {lang}."));
+        }
+    }
+    Ok(())
+}
 
 /// The single JSON line cactus.exe prints on stdout.
 #[derive(Deserialize)]
@@ -420,6 +468,7 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec
 /// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
 /// Shared by the fixture, file, and live commands. Blocking: call from a worker thread.
 pub(crate) fn run_whistle_cancellable(
+    vendor_dir: &Path,
     audio: &Path,
     language: Option<&str>,
     threads: Option<u32>,
@@ -430,18 +479,11 @@ pub(crate) fn run_whistle_cancellable(
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
         return Err(WhistleError::Cancelled);
     }
-    if let Some(lang) = language {
-        if !WHISTLE_LANGUAGES.contains(&lang) {
-            return Err(WhistleError::Failed(format!(
-                "Unsupported language code: {lang}."
-            )));
-        }
-    }
+    validate_language(language).map_err(WhistleError::Failed)?;
 
-    let vendor = Path::new(VENDOR_DIR);
-    let mut cmd = Command::new(vendor.join("cactus.exe"));
+    let mut cmd = Command::new(vendor_dir.join("cactus.exe"));
     cmd.arg("--model")
-        .arg(vendor.join("whistle.cact"))
+        .arg(vendor_dir.join("whistle.cact"))
         .arg("--audio")
         .arg(audio)
         .stdout(Stdio::piped())
@@ -561,15 +603,24 @@ pub(crate) fn run_whistle_cancellable(
 /// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
 /// Shared by the fixture and file commands. Blocking: call from spawn_blocking.
 fn run_whistle(
+    vendor_dir: &Path,
     audio: &Path,
     language: Option<&str>,
     threads: Option<u32>,
     allow_commas: bool,
 ) -> Result<TranscriptResult, String> {
-    match run_whistle_cancellable(audio, language, threads, allow_commas, None, None) {
+    match run_whistle_cancellable(vendor_dir, audio, language, threads, allow_commas, None, None) {
         Ok(res) => Ok(res),
         Err(WhistleError::Cancelled) => Err("cactus.exe run was cancelled.".to_string()),
         Err(WhistleError::Failed(msg)) => Err(msg),
+    }
+}
+
+struct FileJobGuard<'a>(&'a live::LiveState);
+
+impl Drop for FileJobGuard<'_> {
+    fn drop(&mut self) {
+        self.0.end_file_job();
     }
 }
 
@@ -578,8 +629,13 @@ fn run_whistle(
 #[tauri::command]
 async fn transcribe_fixture(app: AppHandle) -> Result<TranscriptResult, String> {
     let allow_commas = live::commas_enabled(&app);
+    let vendor_dir = resolve_vendor_dir(&app);
+    let fixture_wav = resolve_fixture_wav(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        run_whistle(Path::new(FIXTURE_WAV), None, None, allow_commas)
+        let state = app.state::<live::LiveState>();
+        state.try_begin_file_job()?;
+        let _guard = FileJobGuard(&state);
+        run_whistle(&vendor_dir, &fixture_wav, None, None, allow_commas)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -593,10 +649,15 @@ async fn transcribe_audio_file(
     language: Option<String>,
 ) -> Result<TranscriptResult, String> {
     let allow_commas = live::commas_enabled(&app);
+    let vendor_dir = resolve_vendor_dir(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        validate_language(language.as_deref())?;
+        let state = app.state::<live::LiveState>();
+        state.try_begin_file_job()?;
+        let _guard = FileJobGuard(&state);
         let audio = PathBuf::from(&path);
         let prepared = prepare_audio_for_whistle(&audio)?;
-        run_whistle(&prepared.path, language.as_deref(), None, allow_commas)
+        run_whistle(&vendor_dir, &prepared.path, language.as_deref(), None, allow_commas)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -641,7 +702,9 @@ pub fn run() {
             live::live_inject_config,
             live::live_set_inject,
             live::live_commas_config,
-            live::live_set_commas
+            live::live_set_commas,
+            live::live_language_config,
+            live::live_set_language
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -652,4 +715,35 @@ pub fn run() {
             let _ = app.global_shortcut().unregister_all();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resource_resolver_prefers_existing_resource_dir_over_dev_fallback() {
+        let base = std::env::temp_dir().join(format!("whistle_res_test_{}", std::process::id()));
+        let res_vendor = base.join("vendor").join("cactus");
+        let res_fixture = base.join("fixtures");
+        std::fs::create_dir_all(&res_vendor).unwrap();
+        std::fs::create_dir_all(&res_fixture).unwrap();
+        std::fs::write(res_vendor.join("cactus.exe"), b"").unwrap();
+        std::fs::write(res_vendor.join("whistle.cact"), b"").unwrap();
+        std::fs::write(res_fixture.join("test_16k_mono.wav"), b"").unwrap();
+
+        let dev_vendor = Path::new("C:/nonexistent/dev/vendor/cactus");
+        let dev_fixture = Path::new("C:/nonexistent/dev/fixtures/test_16k_mono.wav");
+
+        assert_eq!(
+            resolve_vendor_dir_from(Some(&base), None, dev_vendor),
+            res_vendor
+        );
+        assert_eq!(
+            resolve_fixture_wav_from(Some(&base), None, dev_fixture),
+            res_fixture.join("test_16k_mono.wav")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

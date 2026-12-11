@@ -58,7 +58,10 @@ fn norm(word: &str) -> String {
 pub fn lcp_len(a: &[String], b: &[String]) -> usize {
     a.iter()
         .zip(b)
-        .take_while(|(x, y)| norm(x) == norm(y))
+        .take_while(|(x, y)| {
+            let nx = norm(x);
+            !nx.is_empty() && nx == norm(y)
+        })
         .count()
 }
 
@@ -138,16 +141,18 @@ fn find_anchor(confirmed: &[String], prev_tail: &[String], cur: &[String]) -> (u
     }
 
     // Secondary fallback: if the final confirmed word itself was dropped or substituted,
-    // anchor on the preceding two confirmed words (`n >= 3`) within ±ANCHOR_SEARCH_RADIUS of `n - 1`.
-    if n >= 3 {
+    // anchor on the preceding confirmed words (`confirmed[n-3..n-1]` for `n >= 3`, or `confirmed[0..1]` for `n == 2`)
+    // within ±ANCHOR_SEARCH_RADIUS of `n - 1`.
+    if n >= 2 {
         let target = n - 1;
-        let min_p = target.saturating_sub(ANCHOR_SEARCH_RADIUS).max(2);
+        let prefix_len = if n >= 3 { 2 } else { 1 };
+        let min_p = target.saturating_sub(ANCHOR_SEARCH_RADIUS).max(prefix_len);
         let max_p = (target + ANCHOR_SEARCH_RADIUS).min(cur.len());
         let mut pen_candidates: Vec<usize> = (min_p..=max_p).collect();
         pen_candidates.sort_by_key(|&end| (end.abs_diff(target), usize::from(end < target)));
-        let pen_pair = &confirmed[n - 3..n - 1];
+        let pen_slice = &confirmed[n - 1 - prefix_len..n - 1];
         for &end in &pen_candidates {
-            if words_match_norm(pen_pair, &cur[end - 2..end]) {
+            if words_match_norm(pen_slice, &cur[end - prefix_len..end]) {
                 // If `cur[end]` already begins the previous tentative tail, `confirmed[n-1]` was
                 // dropped; otherwise `cur[end]` is a 1-for-1 revision of `confirmed[n-1]`.
                 let dropped = prev_tail
@@ -160,6 +165,17 @@ fn find_anchor(confirmed: &[String], prev_tail: &[String], cur: &[String]) -> (u
                     (end + 1).min(cur.len())
                 };
                 return (anchor, AnchorMethod::FallbackSearch);
+            }
+        }
+    }
+
+    // When only one word has been confirmed (`n == 1`) and it was revised, recover via a
+    // multi-word tentative tail match (`prev_tail.len() >= 2`) anchored around `n = 1`.
+    if n == 1 && prev_tail.len() >= 2 {
+        let tail_prefix = &prev_tail[..2];
+        for &end in &candidates {
+            if end + 2 <= cur.len() && words_match_norm(tail_prefix, &cur[end..end + 2]) {
+                return (end, AnchorMethod::FallbackSearch);
             }
         }
     }
@@ -357,5 +373,26 @@ mod tests {
         assert_eq!(s4.anchor_method, AnchorMethod::FallbackSearch);
         assert_eq!(s4.new_confirmed, vec!["it", "is", "while"]);
         assert_eq!(s4.tentative, vec!["you", "talk"]);
+    }
+
+    #[test]
+    fn early_one_word_revision_recovers_via_prev_tail() {
+        let mut a = Agreement::new();
+        a.update("won", false);
+        a.update("won two three", false);
+        assert_eq!(a.confirmed_text(), "won");
+
+        // The single confirmed word is revised ("won" -> "one"), while the tentative tail aligns.
+        let s3 = a.update("one two three four", false);
+        assert_eq!(s3.lcp_len, 2);
+        assert_eq!(s3.new_confirmed, vec!["two", "three"]);
+        assert_eq!(s3.tentative, vec!["four"]);
+    }
+
+    #[test]
+    fn lcp_len_ignores_empty_normalized_tokens() {
+        let a = vec!["...".to_string(), "alpha".to_string()];
+        let b = vec!["!!!".to_string(), "beta".to_string()];
+        assert_eq!(lcp_len(&a, &b), 0);
     }
 }

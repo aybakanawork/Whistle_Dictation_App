@@ -391,9 +391,14 @@ meter {
   font-size: 12px;
 }
 
-.vad[data-state="speech"] {
+.vad[data-state="speaking"] {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.vad[data-state="hangover"] {
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .vad[data-state="silence"] {

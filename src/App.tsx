@@ -29,6 +29,7 @@ type DebugFile = { name: string; path: string; seconds: number };
 // Returned by transcribe_fixture and transcribe_audio_file.
 type TranscriptResult = {
   text: string;
+  runner_text?: string;
   language: string;
   ttft_ms: number;
   decode_tps: number;
@@ -256,6 +257,7 @@ function App() {
   const [ticks, setTicks] = useState<TickEvent[]>([]);
   const [segments, setSegments] = useState<Segment[]>([]);
   const sessionRef = useRef(0);
+  const prevCapturingRef = useRef(false);
   // Captures start/stop intent on pointerdown so a stop_on_input mousedown stop
   // cannot flip `live` to false before mouseup/click and accidentally restart.
   const pointerActionRef = useRef<"start" | "stop" | null>(null);
@@ -303,6 +305,12 @@ function App() {
           : "Ready";
 
   function applyLiveState(st: LiveStateEvent) {
+    if (!prevCapturingRef.current && st.capturing) {
+      sessionRef.current += 1;
+      setXruns(0);
+      setError("");
+    }
+    prevCapturingRef.current = st.capturing;
     setLive(st.capturing);
     setTranscribing(st.transcribing);
     setPendingJobs(st.pending_jobs);
@@ -349,6 +357,7 @@ function App() {
       listen<LiveStateEvent>("live-state", (e) => {
         applyLiveState(e.payload);
       }),
+      listen<LiveInfo>("live-info", (e) => setLiveInfo(e.payload)),
       listen<string>("live-error", (e) => setError(e.payload)),
       listen<{ total: number }>("live-xrun", (e) => setXruns(e.payload.total)),
       listen<string>("live-typing", (e) => setTypingStatus(e.payload)),
@@ -372,10 +381,24 @@ function App() {
     invoke<boolean>("live_commas_config")
       .then(setAllowCommas)
       .catch((err) => setError(errorText(err)));
+    invoke<string | null>("live_language_config")
+      .then((lang) => setLanguage(lang ?? "auto"))
+      .catch((err) => setError(errorText(err)));
     invoke<LiveStateEvent>("live_status")
       .then(applyLiveState)
       .catch((err) => setError(errorText(err)));
   }, []);
+
+  async function chooseLanguage(value: string) {
+    setLanguage(value);
+    try {
+      await invoke("live_set_language", {
+        language: value === "auto" ? null : value,
+      });
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
 
   async function chooseDestination(value: Destination) {
     try {
@@ -432,8 +455,6 @@ function App() {
     }
     if (busy || finishing || startingRef.current) return;
     startingRef.current = true;
-    setXruns(0);
-    sessionRef.current += 1;
     try {
       const info = await invoke<LiveInfo>("live_start", {
         language: language === "auto" ? null : language,
@@ -457,7 +478,7 @@ function App() {
     }
   }
 
-  // Shared by the fixture and file runs. On failure the previous text stays on screen.
+  // Shared by the fixture and file runs. Preserves existing transcript segments and keeps raw runner output.
   async function runFile(source: "fixture" | "file", request: () => Promise<TranscriptResult>) {
     setBusy(source);
     setError("");
@@ -465,17 +486,22 @@ function App() {
       const r = await request();
       setResult(r);
       const now = Date.now();
-      setSegments([
-        {
-          id: now,
-          confirmed: r.text,
-          tentative: "",
-          raw: r.text,
-          start: now,
-          speechEnd: now,
-          session: sessionRef.current,
-        },
-      ]);
+      sessionRef.current += 1;
+      const segSession = sessionRef.current;
+      setSegments((prev) =>
+        [
+          ...prev,
+          {
+            id: now,
+            confirmed: r.text,
+            tentative: "",
+            raw: r.runner_text ?? r.text,
+            start: now,
+            speechEnd: now,
+            session: segSession,
+          },
+        ].slice(-MAX_SEGMENTS),
+      );
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -1004,7 +1030,7 @@ function App() {
                         .reverse()
                         .slice(0, 20)
                         .map((t) => (
-                          <tr key={t.tick}>
+                          <tr key={`${t.utterance}-${t.tick}`}>
                             <td>{t.tick}</td>
                             <td>{t.utterance}</td>
                             <td>{t.vad_state}</td>
@@ -1211,7 +1237,7 @@ function App() {
               <select
                 id="lang"
                 value={language}
-                onChange={(e) => setLanguage(e.target.value)}
+                onChange={(e) => void chooseLanguage(e.target.value)}
                 disabled={live || finishing}
               >
                 {LANGUAGES.map((l) => (

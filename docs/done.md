@@ -202,3 +202,49 @@
 - New "Debug audio" view (top bar switch). "Transcribe all" runs `transcribe_audio_file` on each file in turn with the current language, and fills a result per row. Disabled during a live session. A failing file only marks its own row.
 - Verification: `tsc` + `vite build` pass, `cargo check` (gnu toolchain) finishes clean. Not run in the app yet.
 - Known gap: the Alt+Space hotkey can still start live dictation during a batch run. Batch and live would then compete for CPU.
+
+## 2026-12-11 TDD fixes for VAD CSS state, hotkey session/language sync, and tick table keys
+
+- **Bug 1.1 — Active VAD badge styling (`src/App.css`):** Changed `.vad[data-state="speech"]` to `.vad[data-state="speaking"]` and added `.vad[data-state="hangover"]`, matching `VadState` (`"silence" | "speaking" | "hangover"`) serialized from Rust and bound in `App.tsx`.
+- **Bug 1.2 — Hotkey language sync, UI session state, and file-job mutual exclusion (`src-tauri/src/live.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`):**
+  - Added `selected_language` and `file_busy` to `LiveState`, plus `live_language_config` and `live_set_language` Tauri commands validated via `validate_language`. `toggle_from_hotkey` now reads `LiveState::language()` instead of hardcoding `None`.
+  - Added `FileJobGuard` (`try_begin_file_job` / `end_file_job`) in `transcribe_fixture` and `transcribe_audio_file`, and `can_start_live()` in `live::start` so `Alt+Space` and file/batch transcriptions cannot run concurrently.
+  - `pipeline_thread` now emits `"live-info"` (`LiveInfo`) alongside `ready.send`, and `App.tsx` listens to `"live-info"` so hotkey starts populate telemetry.
+  - Moved session boundary reset (`sessionRef.current += 1`, `setXruns(0)`, `setError("")`) into `applyLiveState` on `false -> true` `capturing` transitions, so hotkey starts begin a new paragraph and clear prior xruns/errors.
+  - `App.tsx` now loads `live_language_config` on mount and calls `live_set_language` when changing `#lang`.
+- **Bug 1.3 — Duplicate React keys in stage inspector (`src/App.tsx`):** Changed `<tr key={t.tick}>` to `<tr key={`${t.utterance}-${t.tick}`}>` so ticks from new sessions (where `Pipeline::new` resets `tick` to 0) do not collide with earlier sessions.
+- **Verification (TDD):**
+  - `bun test tests/bugs.test.tsx`: all 5 frontend tests failed before the fix and passed (`5 pass, 0 fail`) after the fix.
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `13 passed, 0 failed` (including 2 new `LiveState` tests in `live.rs`).
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.
+
+## 2026-12-11 TDD fixes for file transcript preservation, agreement recovery, and async debug file listing
+
+- **Bug 1.4 — Preserve transcript and expose `runner_text` on file/fixture runs (`src/App.tsx`):**
+  - Added `runner_text?: string` to `TranscriptResult` in `App.tsx` to match `TranscriptResult` in `src-tauri/src/lib.rs`.
+  - Updated `runFile` to bump `sessionRef.current` and append the new file/fixture segment (bounded by `MAX_SEGMENTS`) rather than replacing `segments`, and set `raw: r.runner_text ?? r.text` so `"Raw runner output"` displays the runner's actual unsanitized text.
+- **Bug 1.5 — `LocalAgreement-2` early revision recovery and empty-norm guard (`src-tauri/src/agreement.rs`):**
+  - Updated `lcp_len` to require `!norm(x).is_empty()` before counting token matches, matching `words_match_norm` so standalone punctuation tokens never produce false LCP agreement.
+  - Extended `find_anchor` secondary fallback to cover `n == 2` (`confirmed[0..1]`) and added `n == 1` recovery via `prev_tail[..2]` matching so revising an early 1–2 word confirmed prefix does not freeze confirmation for the rest of the utterance (while preserving `AnchorMethod::Failed` when all confirmed words disappear for `n >= 2`).
+- **Bug 1.6 — Non-blocking `live_debug_files` (`src-tauri/src/live.rs`):**
+  - Converted `live_debug_files` to `pub async fn` offloading `collect_debug_files` (filesystem reads and `ffprobe` subprocess calls) onto `tauri::async_runtime::spawn_blocking`.
+- **Verification (TDD):**
+  - `bun test tests/bugs.test.tsx`: `8 pass, 0 fail` (Bugs 1.1–1.4 and 1.6).
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `15 passed, 0 failed` (all 11 original tests + 2 `live::tests` + 2 `agreement::tests` for Bug 1.5).
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.
+
+## 2026-12-11 TDD fixes for bundled resources, input-stop guardrails, and VAD onset/floor
+
+- **Bug 1.7 — Bundled resources & portable path resolution (`src-tauri/tauri.conf.json`, `src-tauri/src/lib.rs`, `src-tauri/src/live.rs`):**
+  - Added `"resources": ["vendor/cactus/cactus.exe", "vendor/cactus/whistle.cact", "fixtures/test_16k_mono.wav"]` under `bundle` in `tauri.conf.json`.
+  - Added `resolve_vendor_dir` / `resolve_vendor_dir_from` and `resolve_fixture_wav` / `resolve_fixture_wav_from` in `lib.rs` to check `app.path().resource_dir()` and executable directory before falling back to `CARGO_MANIFEST_DIR`, and updated `transcribe_fixture`, `transcribe_audio_file`, and `live::decoder_thread` to use the resolved paths.
+- **Bug 2.1 — `stop_on_input` grace window, own-window exclusion, and key filter (`src-tauri/src/live.rs`):**
+  - Added `INPUT_STOP_GRACE` (450 ms) in `stop_on_input` so `Alt+Space` key-release skew does not immediately end a new session.
+  - Added `own_window_focused(&app)` exclusion in `stop_on_input` (while still consuming press bits via `input_pressed()`) so clicking UI controls inside Whistle does not stop dictation via `input_stopped`.
+  - Extracted `should_count_vk(vk, alt_down)` to filter out lock keys (`VK_CAPITAL`, `VK_NUMLOCK`, `VK_SCROLL`), media/browser/app-launch keys (`0xA6..=0xB7`), and reserved/unassigned Win32 VK ranges.
+- **Bug 2.2 — Multi-frame VAD onset hold & continuous adaptive noise floor (`src-tauri/src/live.rs`):**
+  - Extracted `VadTracker` with `VAD_ONSET_FRAMES = 3` (90 ms consecutive speech onset hold) and hysteresis (`enter_thresh` vs `stay_thresh`) so single-frame clicks/thumps no longer trigger 1.7 s hangover utterances.
+  - Replaced silence-only EMA with `VadTracker::update_floor` using a rolling 250-frame (~7.5 s) 5th-percentile floor estimator clamped to `[0.0005, 0.025]` and updated across all VAD states (`Silence`, `Speaking`, `Hangover`).
+- **Verification:**
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `18 passed, 0 failed` (added tests in `lib.rs` and `live.rs` for resource resolution, `should_count_vk`, and `VadTracker`).
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.
