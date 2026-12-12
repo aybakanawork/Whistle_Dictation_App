@@ -248,3 +248,50 @@
 - **Verification:**
   - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `18 passed, 0 failed` (added tests in `lib.rs` and `live.rs` for resource resolution, `should_count_vk`, and `VadTracker`).
   - `cmd /c "npm run build"`: `tsc && vite build` passed.
+
+## 2026-12-11 TDD fixes for 30 s window cuts, chunked WAV decoding, and SendInput batching
+
+- **Bug 2.3 — Energy-aware 30 s window cut & Hangover reset (`src-tauri/src/live.rs`):**
+  - Added `find_low_energy_cut_index(buf, CUT_LOOKBACK, FRAME)` (1.5 s lookback) and `VadTracker::reset_to_silence()`.
+  - Updated `Pipeline::cut_window()` so hitting `MAX_WINDOW` during `VadState::Hangover` ends the utterance cleanly into `Silence` instead of spawning a silence-only utterance, and hitting `MAX_WINDOW` during `Speaking` splits at the lowest-energy trailing frame (`self.buf.split_off(cut_idx)`) and carries the post-cut tail into the next utterance.
+- **Bug 2.5 — Streaming WAV decode & unified float-to-i16 rounding (`src-tauri/src/lib.rs`, `src-tauri/src/live.rs`):**
+  - Added shared `f32_to_i16(sample)` (`round()` after clamping) and used it in both `resample_to_16k_i16` (`lib.rs`) and `Pipeline::on_frame` (`live.rs`).
+  - Refactored `decode_wav_to_mono_f32` to read in bounded 4096-frame chunks (`WAV_DECODE_CHUNK_FRAMES`) instead of allocating `vec![0u8; info.data_size as usize]`.
+- **Bug 3.1 — Held-only modifier keyups & bounded `SendInput` batching (`src-tauri/src/typing.rs`):**
+  - Added `GetAsyncKeyState` check (`held_modifiers()`) so `type_text` only emits `KEYEVENTF_KEYUP` for modifier keys that are actually held down.
+  - Extracted `build_input_batches(text, held_modifiers, MAX_SEND_INPUT_BATCH)` (128 events/batch) splitting on Rust `char` boundaries so keydown/keyup and UTF-16 surrogate pairs are never split across `SendInput` calls.
+- **Verification:**
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `25 passed, 0 failed` (added 7 new Rust unit tests across `lib.rs`, `live.rs`, and `typing.rs`).
+  - `bun test tests/bugs.test.tsx`: `14 pass, 0 fail`.
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.
+
+## 2026-12-11 TDD fixes for debug audio retention, preferences/copy/batch cancel, and CSS/lockfile cleanup
+
+- **Bug 3.2 — Bounded debug audio retention & clear command (`src-tauri/src/live.rs`, `src-tauri/src/lib.rs`, `src/App.tsx`):**
+  - Added `MAX_DEBUG_AUDIO_FILES` (50), `MAX_DEBUG_AUDIO_BYTES` (50 MB), and `prune_debug_audio(dir, max_files, max_bytes)` deleting oldest `.wav` files before saving each new debug recording.
+  - Added `live_clear_debug_audio` async command (registered in `lib.rs`) and a `"Clear saved"` button in the Debug audio tab.
+- **Bug 3.3 — Persisted settings, live Copy button, and cancellable batch runs (`src/App.tsx`):**
+  - Added `localStorage` persistence (`whistle.prefs.v1`) for `theme`, `language`, `showDrafts`, `allowCommas`, `destination`, and `debugAudioEnabled`, syncing saved preferences to Rust on startup.
+  - Added a `"Copy"` button in the Dictation `.canvas-head` using `formatTranscriptText` and `copyTextToClipboard`.
+  - Added `batchCancelRef` and a `"Cancel"` button during `busy === "batch"` so `"Transcribe all"` stops cleanly before starting remaining files.
+- **Bug 4.2 — Dead CSS & dual lockfile cleanup (`src/App.css`, `package-lock.json`):**
+  - Removed unused `.words`, `.word`, `.word.draft`, `.word.revised`, `.timeline*`, `.field`, and `.settings input[type="range"]` CSS rules.
+  - Removed stale `package-lock.json` (which still referenced `@tauri-apps/api@2.13.0`), keeping `bun.lock` (`@tauri-apps/api@2.12.5`) as the single lockfile.
+- **Verification:**
+  - `bun test tests/bugs.test.tsx`: `19 pass, 0 fail`.
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `26 passed, 0 failed` (including `prune_debug_audio_enforces_file_and_byte_caps_and_keeps_non_wavs`).
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.
+
+## 2026-12-11 TDD fixes for sanitizer non-speech tags/punctuation, Floating pill UX, and stale notices
+
+- **Bug 5.1 — Strip bracketed non-speech tags & collapse mixed punctuation (`src-tauri/src/sanitize.rs`):**
+  - Added `strip_non_speech_tags(raw)` to strip short balanced `[...]` and `(...)` spans (e.g., `[BLANK_AUDIO]`, `[MUSIC]`, `(sighs)`) before character mapping so non-speech tags are never typed as literal words.
+  - Added `mark_rank` (`?` > `.` > `,`) in Step 2 so mixed adjacent punctuation (`"wait..., really?"`, `"really?."`, `"hello, . world"`) collapses cleanly to the highest-precedence mark.
+- **Bug 5.2 — Floating pill draft visibility and error display (`src/App.tsx`, `src/App.css`):**
+  - Updated Floating mode `.pill-text` to display `error` with `role="alert"` (`.pill-error`) when present, respect `showDrafts` (hiding `.draft` when turned off), and honor `textView === "raw"`.
+- **Bug 5.3 — Clear stale `typingStatus` and `xruns` notices (`src/App.tsx`):**
+  - Reset `typingStatus` on `capturing` `false -> true` transitions in `applyLiveState`, and reset `typingStatus`, `xruns`, and `copiedTranscript` in `clearAll()`.
+- **Verification:**
+  - `bun test tests/bugs.test.tsx`: `23 pass, 0 fail`.
+  - `cargo test --manifest-path src-tauri/Cargo.toml --lib`: `28 passed, 0 failed`.
+  - `cmd /c "npm run build"`: `tsc && vite build` passed.

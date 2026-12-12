@@ -265,24 +265,6 @@ summary:focus-visible,
   line-height: 1.7;
 }
 
-.words {
-  margin: 0;
-}
-
-.word {
-  padding: 0 3px;
-  border-radius: 6px;
-}
-
-.word.draft {
-  color: var(--draft);
-  font-style: italic;
-}
-
-.word.revised {
-  background: var(--hl);
-}
-
 .placeholder {
   margin: 0;
   color: var(--muted);
@@ -298,29 +280,6 @@ summary:focus-visible,
   vertical-align: text-bottom;
   background: var(--accent);
   animation: pulse 1s steps(2) infinite;
-}
-
-.timeline {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 14px;
-}
-
-.timeline span {
-  width: 4px;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--line);
-}
-
-.timeline span.confirmed {
-  background: var(--text);
-  opacity: 0.55;
-}
-
-.timeline span.draft {
-  background: var(--draft);
 }
 
 .telemetry {
@@ -358,14 +317,6 @@ summary:focus-visible,
   border: 1px solid var(--line);
   background: var(--surface);
   box-shadow: var(--shadow);
-}
-
-.field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 select {
@@ -518,11 +469,6 @@ kbd {
   width: 100%;
 }
 
-.settings input[type="range"] {
-  width: 100%;
-  accent-color: var(--accent);
-}
-
 .switch {
   position: relative;
   width: 40px;
@@ -589,6 +535,10 @@ kbd {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.pill-error {
+  color: var(--err);
 }
 
 /* Hidden / tray preview card */

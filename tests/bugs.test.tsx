@@ -242,9 +242,25 @@ function installDom() {
   const doc = new MockDocument();
   const winListeners: Record<string, Listener[]> = {};
   class MockHTMLIFrameElement extends MockElement {}
+  const storage = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem(k: string) {
+      return storage.has(k) ? storage.get(k)! : null;
+    },
+    setItem(k: string, v: string) {
+      storage.set(k, String(v));
+    },
+    removeItem(k: string) {
+      storage.delete(k);
+    },
+    clear() {
+      storage.clear();
+    },
+  };
   const win = {
     document: doc,
     HTMLIFrameElement: MockHTMLIFrameElement,
+    localStorage: mockLocalStorage,
     addEventListener(type: string, fn: Listener) {
       (winListeners[type] ??= []).push(fn);
     },
@@ -265,6 +281,7 @@ function installDom() {
   g.Node = MockNode;
   g.Text = MockText;
   g.window = win;
+  g.localStorage = mockLocalStorage;
   return doc;
 }
 
@@ -280,6 +297,9 @@ let mockLiveStartInfo = {
   sample_rate: 16000,
   buffer: "fixed 1024 frames",
 };
+
+let mockDebugFiles: Array<{ name: string; path: string; seconds: number }> = [];
+let transcribeFileHandler: ((path: string) => Promise<Record<string, unknown>>) | null = null;
 
 mock.module("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
@@ -299,6 +319,21 @@ mock.module("@tauri-apps/api/core", () => ({
         return mockLiveStartInfo;
       case "live_stop":
         return null;
+      case "live_debug_files":
+        return mockDebugFiles;
+      case "transcribe_audio_file":
+        if (transcribeFileHandler) {
+          return transcribeFileHandler(String(args?.path ?? ""));
+        }
+        return {
+          text: "file result",
+          runner_text: "file result",
+          language: "en",
+          ttft_ms: 20,
+          decode_tps: 100,
+          raw: '{"text":"file result"}',
+          stderr: "",
+        };
       case "transcribe_fixture":
         return {
           text: "fixture clean",
@@ -762,6 +797,319 @@ describe("TDD validation of next 3 bugs (2.3, 2.5, and 3.1)", () => {
     const typingRsPath = path.resolve(import.meta.dir, "../src-tauri/src/typing.rs");
     const typingRs = fs.readFileSync(typingRsPath, "utf8");
     expect(typingRs).toContain("GetAsyncKeyState");
-    expect(typingRs).toMatch(/chunks|CHUNK|MAX_BATCH/);
+    expect(typingRs).toMatch(/chunks|CHUNK|MAX_BATCH|MAX_SEND_INPUT_BATCH/);
+  });
+});
+
+describe("TDD validation of next 3 bugs (3.2, 3.3, and 4.2)", () => {
+  let doc: MockDocument;
+  let container: MockElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    eventHandlers.clear();
+    invokeCalls.length = 0;
+    mockDebugFiles = [];
+    transcribeFileHandler = null;
+    doc = installDom();
+    container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const { default: App } = await import("../src/App.tsx");
+    await act(async () => {
+      root = createRoot(container as unknown as HTMLElement);
+      root.render(React.createElement(App));
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Bug 3.2: Debug audio must enforce retention pruning and expose a clear command", () => {
+    const liveRsPath = path.resolve(import.meta.dir, "../src-tauri/src/live.rs");
+    const liveRs = fs.readFileSync(liveRsPath, "utf8");
+    expect(liveRs).toMatch(/prune_debug_audio|MAX_DEBUG_AUDIO|DEBUG_AUDIO_MAX/);
+    expect(liveRs).toContain("live_clear_debug_audio");
+  });
+
+  test("Bug 3.3a: Preferences (theme) must persist across app remount via localStorage", async () => {
+    const lightBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Light",
+    )[0];
+    expect(lightBtn).toBeDefined();
+
+    await act(async () => {
+      lightBtn.dispatchEvent({ type: "click", target: lightBtn });
+    });
+
+    // Unmount and remount App with the same localStorage
+    await act(async () => {
+      root.unmount();
+    });
+    const { default: App } = await import("../src/App.tsx");
+    await act(async () => {
+      root = createRoot(container as unknown as HTMLElement);
+      root.render(React.createElement(App));
+    });
+
+    const appDiv = container.querySelectorAll((el) =>
+      (el.attributes.class ?? "").split(" ").includes("app"),
+    )[0];
+    expect(appDiv.getAttribute("data-theme")).toBe("light");
+  });
+
+  test("Bug 3.3b: Live dictation canvas must provide a Copy button that copies the transcript", async () => {
+    const copied: string[] = [];
+    (globalThis as Record<string, unknown>).navigator = {
+      clipboard: {
+        writeText: async (text: string) => {
+          copied.push(text);
+        },
+      },
+    };
+
+    await emitTauri(
+      "live-tick",
+      makeTick({ tick: 1, utterance: 1000, confirmed_text: "hello copy test" }),
+    );
+
+    const canvasHead = container.querySelectorAll((el) =>
+      (el.attributes.class ?? "").split(" ").includes("canvas-head"),
+    )[0];
+    expect(canvasHead).toBeDefined();
+    const copyBtn = canvasHead.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent.toLowerCase().includes("copy"),
+    )[0];
+    expect(copyBtn).toBeDefined();
+
+    await act(async () => {
+      copyBtn.dispatchEvent({ type: "click", target: copyBtn });
+    });
+    expect(copied.some((c) => c.includes("hello copy test"))).toBe(true);
+  });
+
+  test("Bug 3.3c: Batch transcription in Debug audio tab must be cancellable mid-run", async () => {
+    mockDebugFiles = [
+      { name: "a.wav", path: "C:\\temp\\a.wav", seconds: 2.0 },
+      { name: "b.wav", path: "C:\\temp\\b.wav", seconds: 2.0 },
+    ];
+    let resolveFirst!: (v: Record<string, unknown>) => void;
+    const transcribedPaths: string[] = [];
+    transcribeFileHandler = (p: string) => {
+      transcribedPaths.push(p);
+      if (p.endsWith("a.wav")) {
+        return new Promise((res) => {
+          resolveFirst = res;
+        });
+      }
+      return Promise.resolve({
+        text: "second",
+        runner_text: "second",
+        language: "en",
+        ttft_ms: 10,
+        decode_tps: 100,
+        raw: '{"text":"second"}',
+        stderr: "",
+      });
+    };
+
+    // Switch to Debug audio tab
+    const debugTabBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Debug audio",
+    )[0];
+    expect(debugTabBtn).toBeDefined();
+    await act(async () => {
+      debugTabBtn.dispatchEvent({ type: "click", target: debugTabBtn });
+    });
+
+    const transcribeAllBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent.includes("Transcribe all"),
+    )[0];
+    expect(transcribeAllBtn).toBeDefined();
+
+    // Start batch (a.wav stays pending)
+    await act(async () => {
+      transcribeAllBtn.dispatchEvent({ type: "click", target: transcribeAllBtn });
+    });
+
+    // Must render a Cancel button while batch is running
+    const cancelBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Cancel",
+    )[0];
+    expect(cancelBtn).toBeDefined();
+
+    await act(async () => {
+      cancelBtn.dispatchEvent({ type: "click", target: cancelBtn });
+    });
+    await act(async () => {
+      resolveFirst({
+        text: "first",
+        runner_text: "first",
+        language: "en",
+        ttft_ms: 10,
+        decode_tps: 100,
+        raw: '{"text":"first"}',
+        stderr: "",
+      });
+    });
+
+    // After Cancel, b.wav must not have been transcribed
+    expect(transcribedPaths).toEqual(["C:\\temp\\a.wav"]);
+  });
+
+  test("Bug 4.2: App.css must not retain dead mockup selectors and repo must not keep dual JS lockfiles", () => {
+    const cssPath = path.resolve(import.meta.dir, "../src/App.css");
+    const css = fs.readFileSync(cssPath);
+    const deadClasses = new Set(["words", "word", "timeline", "field"]);
+    const foundDead: string[] = [];
+    transform({
+      filename: "App.css",
+      code: css,
+      visitor: {
+        Rule: {
+          style(rule) {
+            for (const sel of rule.value.selectors) {
+              for (const c of sel) {
+                if (c.type === "class" && deadClasses.has(c.name)) {
+                  foundDead.push(`.${c.name}`);
+                }
+              }
+            }
+          },
+        },
+      },
+    });
+    expect(foundDead).toEqual([]);
+
+    const repoRoot = path.resolve(import.meta.dir, "..");
+    const hasBunLock = fs.existsSync(path.join(repoRoot, "bun.lock"));
+    const hasNpmLock = fs.existsSync(path.join(repoRoot, "package-lock.json"));
+    expect(hasBunLock && hasNpmLock).toBe(false);
+  });
+});
+
+describe("TDD validation of next 3 bugs (5.2 and 5.3; 5.1 is in sanitize.rs)", () => {
+  let doc: MockDocument;
+  let container: MockElement;
+  let root: Root;
+
+  beforeEach(async () => {
+    eventHandlers.clear();
+    invokeCalls.length = 0;
+    mockDebugFiles = [];
+    transcribeFileHandler = null;
+    doc = installDom();
+    container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const { default: App } = await import("../src/App.tsx");
+    await act(async () => {
+      root = createRoot(container as unknown as HTMLElement);
+      root.render(React.createElement(App));
+    });
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  test("Bug 5.2a: Floating pill must respect showDrafts = false and hide tentative words", async () => {
+    await emitTauri(
+      "live-tick",
+      makeTick({
+        tick: 1,
+        utterance: 1000,
+        confirmed_text: "confirmed words",
+        tentative_text: "secret draft",
+      }),
+    );
+
+    // Turn off "Show tentative words" switch
+    const draftsSwitch = container.querySelectorAll(
+      (el) => el.getAttribute("role") === "switch" && el.getAttribute("aria-labelledby") === "drafts-label",
+    )[0];
+    expect(draftsSwitch).toBeDefined();
+    await act(async () => {
+      draftsSwitch.dispatchEvent({ type: "click", target: draftsSwitch });
+    });
+
+    // Switch to Floating mode
+    const floatingBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Floating",
+    )[0];
+    expect(floatingBtn).toBeDefined();
+    await act(async () => {
+      floatingBtn.dispatchEvent({ type: "click", target: floatingBtn });
+    });
+
+    const pillText = container.querySelectorAll((el) =>
+      (el.attributes.class ?? "").split(" ").includes("pill-text"),
+    )[0];
+    expect(pillText).toBeDefined();
+    expect(pillText.textContent).toContain("confirmed words");
+    expect(pillText.textContent).not.toContain("secret draft");
+  });
+
+  test("Bug 5.2b: Floating pill must display error messages instead of hiding them", async () => {
+    const floatingBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Floating",
+    )[0];
+    expect(floatingBtn).toBeDefined();
+    await act(async () => {
+      floatingBtn.dispatchEvent({ type: "click", target: floatingBtn });
+    });
+
+    await emitTauri("live-error", "No microphone found.");
+
+    const pill = container.querySelectorAll((el) =>
+      (el.attributes.class ?? "").split(" ").includes("pill"),
+    )[0];
+    expect(pill).toBeDefined();
+    expect(pill.textContent).toContain("No microphone found.");
+  });
+
+  test("Bug 5.3a: Starting a new live session must clear stale typingStatus failure notice", async () => {
+    await emitTauri("live-typing", "failed: target app is elevated");
+
+    const beforeNotice = container.querySelectorAll(
+      (el) => (el.attributes.class ?? "").includes("notice") && el.textContent.includes("Typing failed"),
+    );
+    expect(beforeNotice.length).toBe(1);
+
+    // Start a fresh live session
+    await emitTauri("live-state", {
+      running: true,
+      capturing: true,
+      transcribing: true,
+      pending_jobs: 0,
+    });
+
+    const afterNotice = container.querySelectorAll(
+      (el) => (el.attributes.class ?? "").includes("notice") && el.textContent.includes("Typing failed"),
+    );
+    expect(afterNotice.length).toBe(0);
+  });
+
+  test("Bug 5.3b: Clicking Clear must clear stale typingStatus and xruns notices", async () => {
+    await emitTauri("live-xrun", { total: 4 });
+    await emitTauri("live-typing", "failed: target app is elevated");
+
+    const clearBtn = container.querySelectorAll(
+      (el) => el.tagName === "BUTTON" && el.textContent === "Clear",
+    )[0];
+    expect(clearBtn).toBeDefined();
+    await act(async () => {
+      clearBtn.dispatchEvent({ type: "click", target: clearBtn });
+    });
+
+    const notices = container.querySelectorAll(
+      (el) =>
+        (el.attributes.class ?? "").includes("notice") &&
+        (el.textContent.includes("Typing failed") || el.textContent.includes("Audio buffer glitches")),
+    );
+    expect(notices.length).toBe(0);
   });
 });

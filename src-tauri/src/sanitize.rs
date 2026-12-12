@@ -4,14 +4,61 @@
 //! stay only between two letters or digits. Everything else becomes a space.
 //! This file has no Tauri dependency, so its tests run with `rustc --test` alone.
 
-/// Returns `raw` with stray punctuation and symbols removed.
+/// Removes short bracketed/parenthesized non-speech tags such as `[BLANK_AUDIO]`, `[MUSIC]`, or `(sighs)`.
+fn strip_non_speech_tags(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let open = chars[i];
+        let close = match open {
+            '[' => Some(']'),
+            '(' => Some(')'),
+            _ => None,
+        };
+        if let Some(closing) = close {
+            let max_end = (i + 48).min(chars.len());
+            let mut end = None;
+            for j in (i + 1)..max_end {
+                let ch = chars[j];
+                if ch == closing {
+                    end = Some(j);
+                    break;
+                }
+                if ch == open || ch == '.' || ch == '?' {
+                    break;
+                }
+            }
+            if let Some(j) = end {
+                out.push(' ');
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(open);
+        i += 1;
+    }
+    out
+}
+
+fn mark_rank(c: char) -> u8 {
+    match c {
+        '?' => 3,
+        '.' => 2,
+        ',' => 1,
+        _ => 0,
+    }
+}
+
+/// Returns `raw` with non-speech tags and stray punctuation/symbols removed.
 /// `allow_commas` keeps `,`. Otherwise commas become spaces, or are dropped inside numbers (1,000).
 // ponytail: symbols become spaces, so "email@host.com" reads as "email host.com". A tokenizer that
 // keeps such words whole would fix this. Upgrade only if this shows up in real dictation.
 pub fn sanitize_transcript_text(raw: &str, allow_commas: bool) -> String {
+    let cleaned = strip_non_speech_tags(raw);
     // Step 1: map each character. Ellipsis becomes a full stop, so the repeat check below collapses it.
-    let chars: Vec<char> = raw.chars().map(|c| if c == '…' { '.' } else { c }).collect();
-    let mut mapped = String::with_capacity(raw.len());
+    let chars: Vec<char> = cleaned.chars().map(|c| if c == '…' { '.' } else { c }).collect();
+    let mut mapped = String::with_capacity(cleaned.len());
     for (i, &c) in chars.iter().enumerate() {
         let prev = i.checked_sub(1).map(|j| chars[j]);
         let next = chars.get(i + 1).copied();
@@ -25,7 +72,7 @@ pub fn sanitize_transcript_text(raw: &str, allow_commas: bool) -> String {
         }
     }
 
-    // Step 2: tidy spacing and repeated marks.
+    // Step 2: tidy spacing and collapse repeated or mixed adjacent marks (`?` > `.` > `,`).
     let mut out = String::with_capacity(mapped.len());
     for c in mapped.chars() {
         match c {
@@ -38,9 +85,18 @@ pub fn sanitize_transcript_text(raw: &str, allow_commas: bool) -> String {
                 while out.ends_with(' ') {
                     out.pop();
                 }
-                // No leading marks, and no repeats such as "..." or "??".
-                if out.is_empty() || out.ends_with(c) {
+                if out.is_empty() {
                     continue;
+                }
+                if let Some(last) = out.chars().last() {
+                    let prev_rank = mark_rank(last);
+                    if prev_rank > 0 {
+                        if mark_rank(c) > prev_rank {
+                            out.pop();
+                            out.push(c);
+                        }
+                        continue;
+                    }
                 }
                 out.push(c);
             }
@@ -97,5 +153,18 @@ mod tests {
         assert_eq!(s("...hello", false), "hello");
         assert_eq!(s("   ", false), "");
         assert_eq!(s("\"\"", false), "");
+    }
+
+    #[test]
+    fn strips_bracketed_non_speech_tags() {
+        assert_eq!(s("[BLANK_AUDIO]", false), "");
+        assert_eq!(s("hello [MUSIC] world (sighs)", false), "hello world");
+    }
+
+    #[test]
+    fn collapses_mixed_adjacent_punctuation() {
+        assert_eq!(s("wait..., really?", true), "wait. really?");
+        assert_eq!(s("really?.", false), "really?");
+        assert_eq!(s("hello, . world", true), "hello. world");
     }
 }

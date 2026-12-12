@@ -39,6 +39,9 @@ const INJECT_DEFAULT: bool = true;
 const ALLOW_COMMAS_DEFAULT: bool = false;
 // Folder under the app data directory (e.g. %APPDATA%\com.whistle.dictation\debug_audio).
 const DEBUG_DIR_NAME: &str = "debug_audio";
+// Retention caps for saved debug WAVs so disk usage stays bounded.
+const MAX_DEBUG_AUDIO_FILES: usize = 50;
+const MAX_DEBUG_AUDIO_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
 // ponytail: forced cut at 30 s so one decode stays bounded. Upgrade: sentence-boundary cuts.
 const MAX_WINDOW: usize = 30 * TARGET_RATE as usize;
 const RESAMPLE_CHUNK: usize = 1_024; // input frames per resampler call
@@ -389,6 +392,58 @@ fn debug_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map(|d| d.join(DEBUG_DIR_NAME))
         .map_err(|e| format!("Cannot find the app data folder: {e}"))
+}
+
+/// Deletes the oldest `.wav` files in `dir` until both `max_files` and `max_bytes` are satisfied.
+pub(crate) fn prune_debug_audio(dir: &Path, max_files: usize, max_bytes: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut wavs: Vec<(PathBuf, u64, std::time::SystemTime, String)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("wav")) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let name = entry.file_name().to_string_lossy().into_owned();
+        total_bytes = total_bytes.saturating_add(len);
+        wavs.push((p, len, mtime, name));
+    }
+
+    // Oldest first (mtime, tie-broken by UTC-stamped filename).
+    wavs.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.3.cmp(&b.3)));
+
+    let mut remaining = wavs.len();
+    let mut deleted = 0usize;
+    for (path, len, _, _) in wavs {
+        if remaining <= max_files && total_bytes <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+            remaining = remaining.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+    deleted
+}
+
+/// Removes all saved debug `.wav` files from the app's debug audio folder.
+#[tauri::command]
+pub async fn live_clear_debug_audio(app: AppHandle) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = debug_dir(&app)?;
+        Ok(prune_debug_audio(&dir, 0, 0))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1039,6 +1094,39 @@ struct VadTracker {
     silence_run: usize,
 }
 
+// Trailing lookback window searched for a low-energy cut point at MAX_WINDOW (1.5 s at 16 kHz).
+const CUT_LOOKBACK: usize = 24_000;
+
+fn find_low_energy_cut_index(buf: &[i16], lookback: usize, frame: usize) -> usize {
+    let step = frame.max(1);
+    if buf.len() <= step {
+        return buf.len();
+    }
+    let search_start = buf.len().saturating_sub(lookback);
+    let mut best_end = buf.len();
+    let mut best_energy = f64::INFINITY;
+
+    let mut pos = search_start;
+    while pos < buf.len() {
+        let end = (pos + step).min(buf.len());
+        let slice = &buf[pos..end];
+        let energy = slice
+            .iter()
+            .map(|&s| {
+                let v = s as f64;
+                v * v
+            })
+            .sum::<f64>()
+            / slice.len() as f64;
+        if energy <= best_energy {
+            best_energy = energy;
+            best_end = end;
+        }
+        pos = end;
+    }
+    best_end.max(1)
+}
+
 impl VadTracker {
     fn new() -> Self {
         Self {
@@ -1048,6 +1136,12 @@ impl VadTracker {
             onset_run: 0,
             silence_run: 0,
         }
+    }
+
+    fn reset_to_silence(&mut self) {
+        self.state = VadState::Silence;
+        self.onset_run = 0;
+        self.silence_run = 0;
     }
 
     fn update_floor(&mut self, rms: f32) {
@@ -1167,7 +1261,7 @@ impl Pipeline {
         if speech {
             self.last_speech_ms = unix_ms();
         }
-        let pcm: Vec<i16> = frame.iter().map(|&x| (x.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+        let pcm: Vec<i16> = frame.iter().map(|&x| crate::f32_to_i16(x)).collect();
 
         match transition {
             VadTransition::UtteranceStarted => {
@@ -1236,11 +1330,19 @@ impl Pipeline {
         self.buf.clear();
     }
 
-    // Forced cut at MAX_WINDOW: flush this window, keep speaking into a new one.
+    // Forced cut at MAX_WINDOW: if already in Hangover, end the utterance cleanly into Silence;
+    // otherwise split at the lowest-energy frame in the trailing lookback and carry the tail forward.
     fn cut_window(&mut self) {
+        if self.vad.state == VadState::Hangover {
+            self.end_utterance();
+            self.vad.reset_to_silence();
+            return;
+        }
+        let cut_idx = find_low_energy_cut_index(&self.buf, CUT_LOOKBACK, FRAME);
+        let tail = self.buf.split_off(cut_idx);
         self.send_job(true);
-        self.buf.clear();
-        self.utterance += 1;
+        self.buf = tail;
+        self.utterance = unix_ms().max(self.utterance + 1);
     }
 
     // Sends a 2 s tick while speech is active. Ticks pause after PAUSE_HANG of silence.
@@ -1341,6 +1443,13 @@ fn decoder_thread(
 
         let prepared = if debug_on {
             std::fs::create_dir_all(&debug.dir)
+                .map(|()| {
+                    let _ = prune_debug_audio(
+                        &debug.dir,
+                        MAX_DEBUG_AUDIO_FILES.saturating_sub(1),
+                        MAX_DEBUG_AUDIO_BYTES,
+                    );
+                })
                 .map_err(|e| crate::WhistleError::Failed(format!("Cannot create the debug audio folder: {e}")))
         } else {
             Ok(())
@@ -1618,5 +1727,62 @@ mod tests {
             vad.step(0.015, FRAME);
         }
         assert!(vad.floor > initial_floor * 5.0);
+    }
+
+    #[test]
+    fn find_low_energy_cut_index_prefers_quiet_valley_in_lookback() {
+        let mut buf = vec![12_000i16; FRAME * 10];
+        // Insert a quiet valley at frame 7 (indices 7*FRAME .. 8*FRAME).
+        let quiet_start = FRAME * 7;
+        let quiet_end = FRAME * 8;
+        for s in &mut buf[quiet_start..quiet_end] {
+            *s = 5;
+        }
+        let cut = find_low_energy_cut_index(&buf, FRAME * 5, FRAME);
+        assert_eq!(cut, quiet_end);
+    }
+
+    #[test]
+    fn vad_reset_to_silence_clears_hangover_state() {
+        let mut vad = VadTracker::new();
+        for _ in 0..VAD_ONSET_FRAMES {
+            vad.step(0.08, FRAME);
+        }
+        assert_eq!(vad.state, VadState::Speaking);
+        vad.step(0.0005, FRAME);
+        assert_eq!(vad.state, VadState::Hangover);
+        vad.reset_to_silence();
+        assert_eq!(vad.state, VadState::Silence);
+        assert_eq!(vad.silence_run, 0);
+        assert_eq!(vad.onset_run, 0);
+    }
+
+    #[test]
+    fn prune_debug_audio_enforces_file_and_byte_caps_and_keeps_non_wavs() {
+        let dir = std::env::temp_dir().join(format!("whistle_prune_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        std::fs::write(dir.join("dictation_20260101_000001_000.wav"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.join("dictation_20260101_000002_000.wav"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.join("dictation_20260101_000003_000.wav"), vec![0u8; 100]).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"keep me").unwrap();
+
+        // Enforce max 2 files -> oldest (000001) removed.
+        let removed = prune_debug_audio(&dir, 2, 10_000);
+        assert_eq!(removed, 1);
+        assert!(!dir.join("dictation_20260101_000001_000.wav").exists());
+        assert!(dir.join("dictation_20260101_000002_000.wav").exists());
+        assert!(dir.join("dictation_20260101_000003_000.wav").exists());
+        assert!(dir.join("notes.txt").exists());
+
+        // Enforce max 150 bytes -> next oldest (000002) removed, leaving 000003 (100 bytes).
+        let removed_bytes = prune_debug_audio(&dir, 10, 150);
+        assert_eq!(removed_bytes, 1);
+        assert!(!dir.join("dictation_20260101_000002_000.wav").exists());
+        assert!(dir.join("dictation_20260101_000003_000.wav").exists());
+        assert!(dir.join("notes.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

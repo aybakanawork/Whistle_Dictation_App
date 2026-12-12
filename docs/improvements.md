@@ -6,7 +6,7 @@ Engineering audit of `src/` and `src-tauri/src/` documenting concrete bugs, pipe
 
 ## 1. Bugs & State Desynchronization
 
-> **Status:** Items **1.1–1.7**, **2.1**, and **2.2** are **FIXED** (verified via `tests/bugs.test.tsx`, `cargo test --lib`, and `npm run build`; see `docs/done.md`). Item **2.4** is an architectural/external-binary limitation (see `docs/troubleshooting.md` & `docs/roadmap.md` Slice 4), so the next active TDD targets are **2.3, 2.5, and 3.1**.
+> **Status:** All concrete bugs tracked in Sections 1–5 (**1.1–1.7**, **2.1–2.3**, **2.5**, **3.1–3.3**, **4.2**, and **5.1–5.3**) are **FIXED** (`23/23` tests passing in `tests/bugs.test.tsx`, `28/28` tests passing in `cargo test --lib`, and `npm run build` green; see `docs/done.md`). Item **2.4** remains an architectural/external-binary limitation (see `docs/troubleshooting.md` & `docs/roadmap.md` Slice 4).
 
 ### 1.1 Active VAD badge never highlights in CSS — **FIXED (2026-12-11)**
 - **Where:** `src/App.css` (`L394-401`), `src/App.tsx` (`L713`, `L935`), `src-tauri/src/live.rs` (`L54-60`)
@@ -66,53 +66,86 @@ Engineering audit of `src/` and `src-tauri/src/` documenting concrete bugs, pipe
 - **Reason:** Desk bumps, keystrokes, or mouse clicks triggered full 1.7 s hangover utterances and `cactus.exe` invocations that could hallucinate words into the focused app. Freezing `self.floor` outside `Silence` allowed rising fan/room noise during speech to latch the utterance open until `MAX_WINDOW`.
 - **Fix:** Extracted `VadTracker` with `VAD_ONSET_FRAMES = 3` (90 ms onset hold), enter/stay hysteresis, and rolling 5th-percentile `update_floor` updated across all VAD states. Covered by `tests/bugs.test.tsx` (`2.2`) and `live::tests::vad_rejects_single_frame_spike_and_adapts_floor_during_hangover`.
 
-### 2.3 `cut_window()` at 30 s clips words mid-speech and can emit silence-only utterances
-- **Where:** `src-tauri/src/live.rs` (`L984-986`, `L1032-1037`)
-- **Issue:** `cut_window()` clears `self.buf` with zero overlap/preroll and increments `self.utterance`, resetting `Agreement`. If triggered while `self.state == VadState::Hangover`, `state` stays `Hangover` with an empty buffer.
-- **Reason:** Words spoken across the 30 s mark are cut in half without context, and hitting 30 s during trailing silence leaves `Hangover` active so the remaining silence is flushed as a separate empty-speech utterance (risking hallucinations).
+### 2.3 `cut_window()` at 30 s clips words mid-speech and can emit silence-only utterances — **FIXED (2026-12-11)**
+- **Where:** `src-tauri/src/live.rs` (`L1042-1085`, `L1278-1291`)
+- **Issue:** `cut_window()` cleared `self.buf` with zero overlap/preroll and incremented `self.utterance`, resetting `Agreement`. If triggered while `self.state == VadState::Hangover`, `state` stayed `Hangover` with an empty buffer.
+- **Reason:** Words spoken across the 30 s mark were cut in half without context, and hitting 30 s during trailing silence left `Hangover` active so the remaining silence was flushed as a separate empty-speech utterance (risking hallucinations).
+- **Fix:** Added `find_low_energy_cut_index` (1.5 s lookback), carried the post-cut tail forward via `split_off`, and closed `Hangover` cuts cleanly into `Silence` via `end_utterance()` + `reset_to_silence()`. Covered by `tests/bugs.test.tsx` (`2.3`) and `live::tests`.
 
 ### 2.4 Per-tick `cactus.exe` spawning and full-window re-decoding
 - **Where:** `src-tauri/src/live.rs` (`L1138-1156`), `src-tauri/src/lib.rs` (`L422-559`), `src-tauri/vendor/cactus/cactus.h` (`L16-80`)
 - **Issue:** Each 2 s tick writes a WAV file to disk, spawns `cactus.exe`, reloads `whistle.cact` (16.9 MB), and re-decodes 0..30 s from scratch.
 - **Reason:** Repeated process startup, model loading, and growing decode windows drive up `process_ms`, cause `queued_ticks` skips on longer utterances, and increase CPU contention with the capture thread. Keeping the model warm (via a persistent worker or `llvm-mingw` FFI against `libcactus.a`, noting the `libc++` vs `libstdc++` constraint in `docs/troubleshooting.md`) and bounding the decode window (`docs/roadmap.md` Slice 4) would substantially cut latency.
 
-### 2.5 Full-file WAV buffering and inconsistent float-to-i16 conversion
-- **Where:** `src-tauri/src/lib.rs` (`L261-294`, `L335-338`), `src-tauri/src/live.rs` (`L945`)
-- **Issue:** `decode_wav_to_mono_f32` reads the entire `data_size` payload into a `Vec<u8>` at once; `live.rs` truncates `(x.clamp(-1.0, 1.0) * 32767.0) as i16` without `.round()`, whereas `lib.rs` uses `.round() as i16`.
+### 2.5 Full-file WAV buffering and inconsistent float-to-i16 conversion — **FIXED (2026-12-11)**
+- **Where:** `src-tauri/src/lib.rs` (`L288-360`, `L401`), `src-tauri/src/live.rs` (`L1209`)
+- **Issue:** `decode_wav_to_mono_f32` read the entire `data_size` payload into a `Vec<u8>` at once; `live.rs` truncated `(x.clamp(-1.0, 1.0) * 32767.0) as i16` without `.round()`, whereas `lib.rs` used `.round() as i16`.
 - **Reason:** Streaming/chunked WAV reading bounds memory usage on large files, and sharing a single conversion helper eliminates subtle sample rounding discrepancies.
+- **Fix:** Added shared `f32_to_i16` helper (with `.round()`) used by both `lib.rs` and `live.rs`, and refactored `decode_wav_to_mono_f32` to stream in 4096-frame chunks. Covered by `tests/bugs.test.tsx` (`2.5`) and `lib::tests`.
 
 ---
 
 ## 3. Typing, Storage & UX
 
-### 3.1 Unnecessary modifier `KEYUP` events and unchunked `SendInput` batches
-- **Where:** `src-tauri/src/typing.rs` (`L78-99`)
-- **Issue:** `type_text` emits `KEYEVENTF_KEYUP` for all 11 `MODIFIER_KEYS` on every typed chunk regardless of whether they are pressed, and submits the entire string in a single `SendInput` call.
+### 3.1 Unnecessary modifier `KEYUP` events and unchunked `SendInput` batches — **FIXED (2026-12-11)**
+- **Where:** `src-tauri/src/typing.rs` (`L53-180`)
+- **Issue:** `type_text` emitted `KEYEVENTF_KEYUP` for all 11 `MODIFIER_KEYS` on every typed chunk regardless of whether they were pressed, and submitted the entire string in a single `SendInput` call.
 - **Reason:** Synthesizing stray modifier key-ups when no modifier is held can confuse VMs, RDP sessions, or games, and chunking very large flushes avoids overwhelming target input queues.
+- **Fix:** Checked `GetAsyncKeyState` (`held_modifiers()`) to release only held modifiers, and added char-aligned batching (`build_input_batches`, max 128 events/batch) preserving UTF-16 surrogate pairs. Covered by `tests/bugs.test.tsx` (`3.1`) and `typing::tests`.
 
-### 3.2 Unbounded debug audio disk growth
-- **Where:** `src-tauri/src/live.rs` (`L34`, `L1117-1135`)
-- **Issue:** `DEBUG_AUDIO_DEFAULT = true` permanently saves every utterance's final WAV to `%APPDATA%\com.whistle.dictation\debug_audio` without retention limits, rotation, or an in-app cleanup button.
-- **Reason:** Normal usage quietly accumulates hundreds of megabytes of WAV files on disk.
+### 3.2 Unbounded debug audio disk growth — **FIXED (2026-12-11)**
+- **Where:** `src-tauri/src/live.rs` (`L40-44`, `L397-447`, `L1444-1456`), `src-tauri/src/lib.rs`, `src/App.tsx`
+- **Issue:** `DEBUG_AUDIO_DEFAULT = true` permanently saved every utterance's final WAV to `%APPDATA%\com.whistle.dictation\debug_audio` without retention limits, rotation, or an in-app cleanup button.
+- **Reason:** Normal usage quietly accumulated hundreds of megabytes of WAV files on disk.
+- **Fix:** Added `prune_debug_audio` (`MAX_DEBUG_AUDIO_FILES = 50`, `MAX_DEBUG_AUDIO_BYTES = 50 MB`), `live_clear_debug_audio` async command, and a `"Clear saved"` button in the Debug audio tab. Covered by `tests/bugs.test.tsx` (`3.2`) and `live::tests`.
 
-### 3.3 Non-persisted settings, missing live Copy action, and non-cancellable batch runs
-- **Where:** `src/App.tsx` (`L131`, `L236-248`, `L576-600`, `L835-869`)
+### 3.3 Non-persisted settings, missing live Copy action, and non-cancellable batch runs — **FIXED (2026-12-11)**
+- **Where:** `src/App.tsx`
 - **Issue:**
   1. `theme`, `language`, `allowCommas`, `destination`, `showDrafts`, and `debugAudio` reset to defaults on every restart.
-  2. `MAX_SEGMENTS = 20` silently drops older utterances from the live canvas, yet the Dictation tab has no Copy/Export button.
-  3. `transcribeAll` in the Debug Audio tab loops sequentially with no Cancel control.
-- **Reason:** Users lose preferences on every launch, can lose earlier dictated text after ~20 pauses without a quick copy action, and cannot abort a long batch run cleanly.
+  2. `MAX_SEGMENTS = 20` silently drops older utterances from the live canvas, yet the Dictation tab had no Copy/Export button.
+  3. `transcribeAll` in the Debug Audio tab looped sequentially with no Cancel control.
+- **Reason:** Users lost preferences on every launch, could lose earlier dictated text after ~20 pauses without a quick copy action, and could not abort a long batch run cleanly.
+- **Fix:** Persisted preferences via `localStorage` (`whistle.prefs.v1`) and synced to Rust on startup, added a live `"Copy"` button in `.canvas-head`, and added a `"Cancel"` button (`batchCancelRef`) for `transcribeAll`. Covered by `tests/bugs.test.tsx` (`3.3a`–`3.3c`).
 
 ---
 
 ## 4. Maintainability, Tooling & Testing
 
-### 4.1 Limited automated test coverage for `lib.rs`, `live.rs`, and `typing.rs`
-- **Where:** `docs/troubleshooting.md` (`L37-42`), `src-tauri/src/agreement.rs` (`L6`), `src-tauri/src/sanitize.rs` (`L5`)
-- **Issue:** `cargo test` on the Tauri crate exits with `STATUS_ENTRYPOINT_NOT_FOUND` (`0xc0000139`, `comctl32` v6 manifest issue with `tauri-plugin-dialog`), leaving WAV header parsing, resampling, VAD/windowing, and typing logic untested.
-- **Reason:** Extracting pure audio/WAV/VAD logic into a non-Tauri crate (or embedding the v6 manifest in the test harness) enables fast, automated `cargo test` verification across the core pipeline.
+### 4.1 Limited automated test coverage for `lib.rs`, `live.rs`, and `typing.rs` — **MOSTLY RESOLVED (MSVC)**
+- **Where:** `docs/troubleshooting.md` (`L37-42`), `src-tauri/src/agreement.rs`, `src-tauri/src/sanitize.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/live.rs`, `src-tauri/src/typing.rs`
+- **Issue:** `cargo test` on the MinGW GNU toolchain exited with `STATUS_ENTRYPOINT_NOT_FOUND` (`0xc0000139`, `comctl32` v6 manifest issue with `tauri-plugin-dialog`), leaving WAV parsing, resampling, VAD/windowing, and typing logic untested.
+- **Status:** Under the default `stable-x86_64-pc-windows-msvc` toolchain, `cargo test --lib` runs cleanly (`26` passing tests covering `agreement`, `sanitize`, `lib`, `live`, and `typing`).
 
-### 4.2 Monolithic files, unused CSS rules, and dual JS lockfiles
-- **Where:** `src/App.tsx`, `src-tauri/src/live.rs`, `src/App.css` (`L268-325`, `L363-369`, `L516-519`), `bun.lock`, `package-lock.json`
-- **Issue:** `App.tsx` (1,307 lines) and `live.rs` (1,324 lines) combine multiple unrelated responsibilities; `App.css` retains dead selector rules (`.words`, `.word`, `.timeline`, `.field`, `.settings input[type="range"]`); both `bun.lock` and `package-lock.json` exist at the repository root.
-- **Reason:** Splitting `App.tsx` and `live.rs` into focused components/modules, removing dead CSS, and standardizing on a single lockfile reduces cognitive load and dependency drift.
+### 4.2 Monolithic files, unused CSS rules, and dual JS lockfiles — **CSS & LOCKFILE FIXED (2026-12-11)**
+- **Where:** `src/App.css`, `bun.lock` (stale `package-lock.json` removed), `src/App.tsx`, `src-tauri/src/live.rs`
+- **Issue:** `App.css` retained dead selector rules (`.words`, `.word`, `.timeline`, `.field`, `.settings input[type="range"]`); both `bun.lock` and stale `package-lock.json` existed at the repository root.
+- **Fix:** Removed unused mockup CSS rules and deleted stale `package-lock.json`. Covered by `tests/bugs.test.tsx` (`4.2`). (Further splitting `App.tsx` and `live.rs` into submodules remains an optional refactoring item.)
+
+---
+
+## 5. Second-Pass Audit (New Bugs)
+
+### 5.1 Sanitizer leaks Whisper/Whistle bracketed non-speech tags as literal words and keeps mixed adjacent punctuation — **FIXED (2026-12-11)**
+- **Where:** `src-tauri/src/sanitize.rs` (`L7-112`)
+- **Issue:**
+  1. Non-speech tags emitted by speech models such as `[BLANK_AUDIO]`, `[MUSIC]`, or `(sighs)` had their brackets and underscores turned into spaces, producing `"BLANK AUDIO"`, `"MUSIC"`, and `"sighs"` that were then committed and typed into the user's focused app.
+  2. Step 2 only deduplicated identical consecutive punctuation (`out.ends_with(c)`), so mixed adjacent punctuation like `"wait..., really?"` (with commas enabled) or `"really?."` became `"wait., really?"` and `"really?."`.
+- **Reason:** Non-speech tags should be dropped before reaching LocalAgreement-2 and `SendInput`, and consecutive mixed punctuation should collapse cleanly to a single mark.
+- **Fix:** Added `strip_non_speech_tags` and punctuation precedence collapsing (`mark_rank`: `?` > `.` > `,`). Covered by `sanitize::tests`.
+
+### 5.2 Floating pill ignores `showDrafts = false` and hides all error messages — **FIXED (2026-12-11)**
+- **Where:** `src/App.tsx` (`L898-918`), `src/App.css` (`L537-539`)
+- **Issue:**
+  1. Floating mode unconditionally rendered `<span className="draft">{last.tentative}</span>` even when the user turned off `"Show tentative words"` (`showDrafts === false`).
+  2. When `error` was non-empty (e.g., mic failure or file-job conflict), Floating mode only turned the tiny status dot red without showing the error message anywhere.
+- **Reason:** The floating bar should respect the user's draft visibility preference and surface errors so failures are actionable without switching back to Full mode.
+- **Fix:** Updated `.pill-text` to render `error` (`role="alert"`, `.pill-error`), respect `showDrafts`, and honor `textView === "raw"`. Covered by `tests/bugs.test.tsx` (`5.2a`, `5.2b`).
+
+### 5.3 Stale `typingStatus` and `xruns` notices persist across new live sessions and `clearAll()` — **FIXED (2026-12-11)**
+- **Where:** `src/App.tsx` (`applyLiveState`, `clearAll`)
+- **Issue:**
+  1. Starting a new live session (`applyLiveState` on `false -> true` `capturing`) reset `xruns` and `error`, but left a stale `"failed: ..."` `typingStatus` banner from an earlier session visible until the first confirmed word was typed.
+  2. Clicking **Clear** (`clearAll()`) cleared `segments`, `ticks`, `result`, and `error`, but left stale `typingStatus` and `xruns` warning banners on screen.
+- **Reason:** Both starting a fresh session and clicking Clear should clear stale diagnostic notices from previous runs.
+- **Fix:** Reset `typingStatus` in `applyLiveState` on session start, and reset `typingStatus`, `xruns`, and `copiedTranscript` in `clearAll()`. Covered by `tests/bugs.test.tsx` (`5.3a`, `5.3b`).

@@ -10,6 +10,8 @@ const INPUT_KEYBOARD: u32 = 1;
 const KEYEVENTF_KEYUP: u32 = 0x0002;
 const KEYEVENTF_UNICODE: u32 = 0x0004;
 const VK_RETURN: u16 = 0x0D;
+// Bounded SendInput batch size (events) to avoid overflowing target message queues on large flushes.
+const MAX_SEND_INPUT_BATCH: usize = 128;
 
 // Modifier keys are released before typing. Otherwise a held hotkey modifier (Ctrl, Alt, Win)
 // turns the typed characters into shortcuts in the target app.
@@ -51,6 +53,7 @@ const _: () = assert!(size_of::<Input>() == 40);
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
+    fn GetAsyncKeyState(v_key: i32) -> i16;
 }
 
 fn key(vk: u16, scan: u16, flags: u32) -> Input {
@@ -67,7 +70,53 @@ fn key(vk: u16, scan: u16, flags: u32) -> Input {
     }
 }
 
-/// Releases modifier keys, then types `text` into the focused window.
+fn held_modifiers() -> Vec<u16> {
+    MODIFIER_KEYS
+        .iter()
+        .copied()
+        .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+        .collect()
+}
+
+/// Builds bounded SendInput batches, releasing only `held_modifiers` and never splitting
+/// a character's keydown/keyup or UTF-16 surrogate pair across batches.
+fn build_input_batches(text: &str, held_modifiers: &[u16], max_batch: usize) -> Vec<Vec<Input>> {
+    let limit = max_batch.max(4);
+    let mut batches: Vec<Vec<Input>> = Vec::new();
+    let mut current: Vec<Input> = Vec::with_capacity(limit);
+
+    for &vk in held_modifiers {
+        if current.len() >= limit {
+            batches.push(std::mem::take(&mut current));
+        }
+        current.push(key(vk, 0, KEYEVENTF_KEYUP));
+    }
+
+    let mut utf16 = [0u16; 2];
+    for ch in text.chars() {
+        let units = ch.encode_utf16(&mut utf16);
+        let needed = units.len() * 2;
+        if !current.is_empty() && current.len() + needed > limit {
+            batches.push(std::mem::take(&mut current));
+        }
+        for &unit in units.iter() {
+            if unit == u16::from(b'\n') {
+                current.push(key(VK_RETURN, 0, 0));
+                current.push(key(VK_RETURN, 0, KEYEVENTF_KEYUP));
+            } else {
+                current.push(key(0, unit, KEYEVENTF_UNICODE));
+                current.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            }
+        }
+    }
+
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    batches
+}
+
+/// Releases held modifier keys, then types `text` into the focused window in bounded batches.
 /// Newlines are sent as Enter. Returns an error if Windows did not accept every event,
 /// for example when the target app runs with higher privileges than this app.
 pub fn type_text(text: &str) -> Result<(), String> {
@@ -75,27 +124,60 @@ pub fn type_text(text: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut inputs: Vec<Input> = Vec::with_capacity(MODIFIER_KEYS.len() + text.len() * 2);
-    for vk in MODIFIER_KEYS {
-        inputs.push(key(vk, 0, KEYEVENTF_KEYUP));
-    }
-    for unit in text.encode_utf16() {
-        if unit == u16::from(b'\n') {
-            inputs.push(key(VK_RETURN, 0, 0));
-            inputs.push(key(VK_RETURN, 0, KEYEVENTF_KEYUP));
-        } else {
-            inputs.push(key(0, unit, KEYEVENTF_UNICODE));
-            inputs.push(key(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    let held = held_modifiers();
+    let batches = build_input_batches(text, &held, MAX_SEND_INPUT_BATCH);
+    for batch in batches {
+        let count = batch.len();
+        // SAFETY: `batch` is a valid slice of `count` INPUT structs with the layout asserted above.
+        let sent = unsafe { SendInput(count as u32, batch.as_ptr(), size_of::<Input>() as i32) };
+        if sent as usize != count {
+            return Err(format!(
+                "Windows accepted {sent} of {count} key events. The focused app may be running with higher privileges."
+            ));
         }
     }
-
-    let count = inputs.len();
-    // SAFETY: `inputs` is a valid slice of `count` INPUT structs with the layout asserted above.
-    let sent = unsafe { SendInput(count as u32, inputs.as_ptr(), size_of::<Input>() as i32) };
-    if sent as usize != count {
-        return Err(format!(
-            "Windows accepted {sent} of {count} key events. The focused app may be running with higher privileges."
-        ));
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emits_no_modifier_keyups_when_none_are_held() {
+        let batches = build_input_batches("hi", &[], MAX_SEND_INPUT_BATCH);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), 4);
+        assert_eq!(batches[0][0].ki.w_vk, 0);
+        assert_eq!(batches[0][0].ki.dw_flags, KEYEVENTF_UNICODE);
+    }
+
+    #[test]
+    fn releases_only_actually_held_modifiers() {
+        let batches = build_input_batches("a", &[0x12], MAX_SEND_INPUT_BATCH);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), 3);
+        assert_eq!(batches[0][0].ki.w_vk, 0x12);
+        assert_eq!(batches[0][0].ki.dw_flags, KEYEVENTF_KEYUP);
+    }
+
+    #[test]
+    fn chunks_large_text_without_splitting_surrogate_pairs() {
+        let text = "ab😀cd";
+        // max_batch = 6:
+        // batch 0: "ab" (4 events); "😀" (4 events) won't fit -> starts batch 1
+        // batch 1: "😀c" (4 + 2 = 6 events) -> full
+        // batch 2: "d" (2 events)
+        let batches = build_input_batches(text, &[], 6);
+        assert_eq!(batches.len(), 3);
+        assert_eq!(batches[0].len(), 4);
+        assert_eq!(batches[1].len(), 6);
+        assert_eq!(batches[2].len(), 2);
+        // Both UTF-16 surrogate units for '😀' (0xD83D, 0xDE00) stay together in batch 1.
+        assert_eq!(batches[1][0].ki.w_scan, 0xD83D);
+        assert_eq!(batches[1][2].ki.w_scan, 0xDE00);
+        for batch in &batches {
+            assert!(batch.len() <= 6);
+        }
+    }
 }

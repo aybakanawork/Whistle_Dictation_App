@@ -233,16 +233,78 @@ async function copyTextToClipboard(text: string): Promise<void> {
   }
 }
 
+const PREFS_KEY = "whistle.prefs.v1";
+
+type SavedPrefs = {
+  theme?: Theme;
+  language?: string;
+  showDrafts?: boolean;
+  allowCommas?: boolean;
+  destination?: Destination;
+  debugAudioEnabled?: boolean;
+};
+
+function loadPrefs(): SavedPrefs {
+  try {
+    const raw = window.localStorage?.getItem(PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" ? (parsed as SavedPrefs) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(patch: SavedPrefs): void {
+  try {
+    const merged = { ...loadPrefs(), ...patch };
+    window.localStorage?.setItem(PREFS_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage quota or restricted-environment errors.
+  }
+}
+
+function formatTranscriptText(segments: Segment[], textView: TextView, showDrafts: boolean): string {
+  let out = "";
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const part =
+      textView === "raw"
+        ? seg.raw
+        : showDrafts && seg.tentative
+          ? [seg.confirmed, seg.tentative].filter(Boolean).join(" ")
+          : seg.confirmed;
+    if (!part) continue;
+    if (out) {
+      out += joinBreak(segments[i - 1], seg) === "paragraph" ? "\n\n" : " ";
+    }
+    out += part;
+  }
+  return out;
+}
+
 function App() {
-  const [theme, setTheme] = useState<Theme>("dark");
+  const initialPrefs = useRef<SavedPrefs | null>(null);
+  if (initialPrefs.current === null) {
+    initialPrefs.current = loadPrefs();
+  }
+  const prefs = initialPrefs.current;
+
+  const [theme, setTheme] = useState<Theme>(prefs.theme === "light" || prefs.theme === "dark" ? prefs.theme : "dark");
   const [mode, setMode] = useState<ViewMode>("full");
   const [settingsOpen, setSettingsOpen] = useState(true);
   const [model, setModel] = useState<Model>("whistle");
-  const [language, setLanguage] = useState("auto");
-  const [showDrafts, setShowDrafts] = useState(true);
+  const [language, setLanguage] = useState(
+    typeof prefs.language === "string" && LANGUAGES.some((l) => l.code === prefs.language)
+      ? prefs.language
+      : "auto",
+  );
+  const [showDrafts, setShowDrafts] = useState(typeof prefs.showDrafts === "boolean" ? prefs.showDrafts : true);
   // Off keeps only "." and "?" in Whistle's text. On also keeps ",".
-  const [allowCommas, setAllowCommas] = useState(false);
-  const [destination, setDestination] = useState<Destination>("active_app");
+  const [allowCommas, setAllowCommas] = useState(typeof prefs.allowCommas === "boolean" ? prefs.allowCommas : false);
+  const [destination, setDestination] = useState<Destination>(
+    prefs.destination === "window" || prefs.destination === "active_app" ? prefs.destination : "active_app",
+  );
   // Result of the last typing attempt: "typed", "skipped: ...", or "failed: ...".
   const [typingStatus, setTypingStatus] = useState("");
   const [textView, setTextView] = useState<TextView>("stabilized");
@@ -273,7 +335,10 @@ function App() {
   const [debugSourceInput, setDebugSourceInput] = useState("");
   const [activeDebugPath, setActiveDebugPath] = useState("");
   const [copiedResults, setCopiedResults] = useState(false);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const copyTranscriptTimerRef = useRef<number | null>(null);
+  const batchCancelRef = useRef(false);
   const [result, setResult] = useState<TranscriptResult | null>(null);
   const [audioPath, setAudioPath] = useState("");
 
@@ -309,6 +374,7 @@ function App() {
       sessionRef.current += 1;
       setXruns(0);
       setError("");
+      setTypingStatus("");
     }
     prevCapturingRef.current = st.capturing;
     setLive(st.capturing);
@@ -323,6 +389,9 @@ function App() {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (copyTranscriptTimerRef.current !== null) {
+        window.clearTimeout(copyTranscriptTimerRef.current);
       }
     };
   }, []);
@@ -367,30 +436,73 @@ function App() {
     };
   }, []);
 
-  // Reads the debug recording setting and folder once, at startup.
+  // Reads backend defaults once at startup, applying any saved localStorage preferences.
   useEffect(() => {
+    const saved = initialPrefs.current ?? {};
     invoke<DebugConfig>("live_debug_config")
-      .then(setDebugAudio)
+      .then((cfg) => {
+        if (typeof saved.debugAudioEnabled === "boolean" && saved.debugAudioEnabled !== cfg.enabled) {
+          void invoke("live_set_debug_audio", { enabled: saved.debugAudioEnabled }).catch(() => {});
+          setDebugAudio({ ...cfg, enabled: saved.debugAudioEnabled });
+        } else {
+          setDebugAudio(cfg);
+        }
+      })
       .catch((err) => setError(errorText(err)));
-    invoke<boolean>("live_inject_config")
-      .then((on) => setDestination(on ? "active_app" : "window"))
-      .catch((err) => setError(errorText(err)));
+
+    if (saved.destination === "window" || saved.destination === "active_app") {
+      void invoke("live_set_inject", { enabled: saved.destination === "active_app" }).catch((err) =>
+        setError(errorText(err)),
+      );
+    } else {
+      invoke<boolean>("live_inject_config")
+        .then((on) => setDestination(on ? "active_app" : "window"))
+        .catch((err) => setError(errorText(err)));
+    }
+
     invoke<string | null>("hotkey_error")
       .then((msg) => setHotkeyError(msg ?? ""))
       .catch((err) => setError(errorText(err)));
-    invoke<boolean>("live_commas_config")
-      .then(setAllowCommas)
-      .catch((err) => setError(errorText(err)));
-    invoke<string | null>("live_language_config")
-      .then((lang) => setLanguage(lang ?? "auto"))
-      .catch((err) => setError(errorText(err)));
+
+    if (typeof saved.allowCommas === "boolean") {
+      void invoke("live_set_commas", { enabled: saved.allowCommas }).catch((err) => setError(errorText(err)));
+    } else {
+      invoke<boolean>("live_commas_config")
+        .then(setAllowCommas)
+        .catch((err) => setError(errorText(err)));
+    }
+
+    if (typeof saved.language === "string" && LANGUAGES.some((l) => l.code === saved.language)) {
+      void invoke("live_set_language", {
+        language: saved.language === "auto" ? null : saved.language,
+      }).catch((err) => setError(errorText(err)));
+    } else {
+      invoke<string | null>("live_language_config")
+        .then((lang) => setLanguage(lang ?? "auto"))
+        .catch((err) => setError(errorText(err)));
+    }
+
     invoke<LiveStateEvent>("live_status")
       .then(applyLiveState)
       .catch((err) => setError(errorText(err)));
   }, []);
 
+  function chooseTheme(next: Theme) {
+    setTheme(next);
+    savePrefs({ theme: next });
+  }
+
+  function toggleDrafts() {
+    setShowDrafts((v) => {
+      const next = !v;
+      savePrefs({ showDrafts: next });
+      return next;
+    });
+  }
+
   async function chooseLanguage(value: string) {
     setLanguage(value);
+    savePrefs({ language: value });
     try {
       await invoke("live_set_language", {
         language: value === "auto" ? null : value,
@@ -404,6 +516,7 @@ function App() {
     try {
       await invoke("live_set_inject", { enabled: value === "active_app" });
       setDestination(value);
+      savePrefs({ destination: value });
     } catch (err) {
       setError(errorText(err));
     }
@@ -413,6 +526,7 @@ function App() {
     try {
       await invoke("live_set_commas", { enabled });
       setAllowCommas(enabled);
+      savePrefs({ allowCommas: enabled });
     } catch (err) {
       setError(errorText(err));
     }
@@ -422,6 +536,7 @@ function App() {
     try {
       await invoke("live_set_debug_audio", { enabled });
       setDebugAudio((prev) => (prev ? { ...prev, enabled } : prev));
+      savePrefs({ debugAudioEnabled: enabled });
     } catch (err) {
       setError(errorText(err));
     }
@@ -600,6 +715,7 @@ function App() {
 
   // Transcribes the files one after another with the current language. A failure fills that row only.
   async function transcribeAll() {
+    batchCancelRef.current = false;
     setBusy("batch");
     setError("");
     setCopiedResults(false);
@@ -609,6 +725,7 @@ function App() {
       return next;
     });
     for (const f of debugFiles) {
+      if (batchCancelRef.current) break;
       setBatchResults((prev) => ({ ...prev, [f.path]: "..." }));
       let text: string;
       try {
@@ -621,8 +738,44 @@ function App() {
         text = `Error: ${errorText(err)}`;
       }
       setBatchResults((prev) => ({ ...prev, [f.path]: text }));
+      if (batchCancelRef.current) break;
     }
+    batchCancelRef.current = false;
     setBusy(null);
+  }
+
+  function cancelBatch() {
+    batchCancelRef.current = true;
+  }
+
+  async function clearSavedDebugAudio() {
+    setError("");
+    try {
+      await invoke<number>("live_clear_debug_audio");
+      setBatchResults({});
+      setCopiedResults(false);
+      await refreshDebugFiles("");
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function copyLiveTranscript() {
+    const text = formatTranscriptText(segments, textView, showDrafts);
+    if (!text) return;
+    try {
+      await copyTextToClipboard(text);
+      setCopiedTranscript(true);
+      if (copyTranscriptTimerRef.current !== null) {
+        window.clearTimeout(copyTranscriptTimerRef.current);
+      }
+      copyTranscriptTimerRef.current = window.setTimeout(() => {
+        setCopiedTranscript(false);
+        copyTranscriptTimerRef.current = null;
+      }, 2000);
+    } catch (err) {
+      setError(`Could not copy transcript: ${errorText(err)}`);
+    }
   }
 
   async function copyDebugResults() {
@@ -648,6 +801,9 @@ function App() {
     setTicks([]);
     setResult(null);
     setError("");
+    setTypingStatus("");
+    setXruns(0);
+    setCopiedTranscript(false);
   }
 
   function startDrag(e: ReactPointerEvent<HTMLDivElement>) {
@@ -739,11 +895,25 @@ function App() {
           <span className="vad" data-state={live ? vad : "off"}>
             {live ? `VAD: ${vad}` : finishing ? "Finishing..." : "Off"}
           </span>
-          <div className="pill-text">
-            {last ? (
-              <>
-                {last.confirmed} <span className="draft">{last.tentative}</span>
-              </>
+          <div className="pill-text" title={error || undefined}>
+            {error ? (
+              <span className="pill-error" role="alert">
+                {error}
+              </span>
+            ) : last ? (
+              textView === "raw" ? (
+                last.raw
+              ) : (
+                <>
+                  {last.confirmed}
+                  {showDrafts && last.tentative && (
+                    <>
+                      {last.confirmed ? " " : ""}
+                      <span className="draft">{last.tentative}</span>
+                    </>
+                  )}
+                </>
+              )
             ) : (
               finishing ? "Finishing transcription..." : "Waiting for speech"
             )}
@@ -802,7 +972,7 @@ function App() {
             }}
           />
           <Segmented label="Interface mode" options={MODE_OPTIONS} value={mode} onChange={setMode} />
-          <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={setTheme} />
+          <Segmented label="Theme" options={THEME_OPTIONS} value={theme} onChange={chooseTheme} />
           <button
             type="button"
             className="btn btn-ghost"
@@ -826,9 +996,19 @@ function App() {
                   ? " | paused: this window has focus"
                   : " | typing into the focused app")}
             </span>
-            <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={controlsLocked}>
-              Clear
-            </button>
+            <span className="row-wrap">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => void copyLiveTranscript()}
+                disabled={segments.length === 0}
+              >
+                {copiedTranscript ? "Copied!" : "Copy"}
+              </button>
+              <button type="button" className="btn btn-ghost" onClick={clearAll} disabled={controlsLocked}>
+                Clear
+              </button>
+            </span>
           </div>
 
           {error && (
@@ -1090,6 +1270,16 @@ function App() {
                 <button type="button" className="btn btn-ghost" onClick={() => void refreshDebugFiles()} disabled={busy !== null}>
                   Refresh
                 </button>
+                {!activeDebugPath && debugFiles.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => void clearSavedDebugAudio()}
+                    disabled={controlsLocked}
+                  >
+                    Clear saved
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn"
@@ -1099,6 +1289,11 @@ function App() {
                 >
                   {copiedResults ? "Copied!" : "Copy results"}
                 </button>
+                {busy === "batch" && (
+                  <button type="button" className="btn btn-ghost" onClick={cancelBatch}>
+                    Cancel
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -1264,7 +1459,7 @@ function App() {
                 className="switch"
                 aria-checked={showDrafts}
                 aria-labelledby="drafts-label"
-                onClick={() => setShowDrafts((v) => !v)}
+                onClick={toggleDrafts}
               />
             </div>
 

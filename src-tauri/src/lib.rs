@@ -285,6 +285,12 @@ fn next_temp_wav_path() -> PathBuf {
     std::env::temp_dir().join(format!("whistle_file_{}_{}.wav", std::process::id(), seq))
 }
 
+pub(crate) fn f32_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+const WAV_DECODE_CHUNK_FRAMES: usize = 4_096;
+
 fn decode_wav_to_mono_f32(path: &Path, info: &WavInfo) -> Result<Vec<f32>, String> {
     if info.channels == 0 || info.rate == 0 {
         return Err(format!(
@@ -303,40 +309,52 @@ fn decode_wav_to_mono_f32(path: &Path, info: &WavInfo) -> Result<Vec<f32>, Strin
         ));
     }
 
-    let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-    f.seek(SeekFrom::Start(info.data_offset))
-        .map_err(|e| format!("Cannot read WAV data: {e}"))?;
-    let mut raw = vec![0u8; info.data_size as usize];
-    f.read_exact(&mut raw)
-        .map_err(|e| format!("Truncated WAV data: {e}"))?;
-
     let bytes_per_sample = (info.bits / 8) as usize;
     let ch = info.channels as usize;
     let frame_bytes = bytes_per_sample * ch;
-    let mut mono = Vec::with_capacity(raw.len() / frame_bytes.max(1));
+    let total_frames = (info.data_size as usize) / frame_bytes.max(1);
+    let total_aligned_bytes = total_frames * frame_bytes;
 
-    for frame in raw.chunks_exact(frame_bytes) {
-        let mut sum = 0.0f32;
-        for c in 0..ch {
-            let s = &frame[c * bytes_per_sample..(c + 1) * bytes_per_sample];
-            sum += match (info.tag, info.bits) {
-                (WAVE_FORMAT_PCM, 8) => (s[0] as f32 - 128.0) / 128.0,
-                (WAVE_FORMAT_PCM, 16) => i16::from_le_bytes([s[0], s[1]]) as f32 / 32_768.0,
-                (WAVE_FORMAT_PCM, 24) => {
-                    let v = ((s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16)) << 8 >> 8;
-                    v as f32 / 8_388_608.0
-                }
-                (WAVE_FORMAT_PCM, 32) => {
-                    i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0
-                }
-                (WAVE_FORMAT_IEEE_FLOAT, 32) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-                (WAVE_FORMAT_IEEE_FLOAT, 64) => f64::from_le_bytes([
-                    s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
-                ]) as f32,
-                _ => 0.0,
-            };
+    let mut f = File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    f.seek(SeekFrom::Start(info.data_offset))
+        .map_err(|e| format!("Cannot read WAV data: {e}"))?;
+
+    let mut mono = Vec::with_capacity(total_frames);
+    let chunk_cap = (WAV_DECODE_CHUNK_FRAMES * frame_bytes).min(total_aligned_bytes.max(frame_bytes));
+    let mut chunk_buf = vec![0u8; chunk_cap];
+    let mut remaining = total_aligned_bytes;
+
+    while remaining > 0 {
+        let to_read = remaining.min(chunk_buf.len());
+        f.read_exact(&mut chunk_buf[..to_read])
+            .map_err(|e| format!("Truncated WAV data: {e}"))?;
+        remaining -= to_read;
+
+        for frame in chunk_buf[..to_read].chunks_exact(frame_bytes) {
+            let mut sum = 0.0f32;
+            for c in 0..ch {
+                let s = &frame[c * bytes_per_sample..(c + 1) * bytes_per_sample];
+                sum += match (info.tag, info.bits) {
+                    (WAVE_FORMAT_PCM, 8) => (s[0] as f32 - 128.0) / 128.0,
+                    (WAVE_FORMAT_PCM, 16) => i16::from_le_bytes([s[0], s[1]]) as f32 / 32_768.0,
+                    (WAVE_FORMAT_PCM, 24) => {
+                        let v = ((s[0] as i32) | ((s[1] as i32) << 8) | ((s[2] as i32) << 16))
+                            << 8
+                            >> 8;
+                        v as f32 / 8_388_608.0
+                    }
+                    (WAVE_FORMAT_PCM, 32) => {
+                        i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0
+                    }
+                    (WAVE_FORMAT_IEEE_FLOAT, 32) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+                    (WAVE_FORMAT_IEEE_FLOAT, 64) => f64::from_le_bytes([
+                        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+                    ]) as f32,
+                    _ => 0.0,
+                };
+            }
+            mono.push(sum / ch as f32);
         }
-        mono.push(sum / ch as f32);
     }
 
     Ok(mono)
@@ -380,10 +398,7 @@ fn resample_to_16k_i16(mono: &[f32], in_rate: u32) -> Result<Vec<i16>, String> {
         out16[start..stop].to_vec()
     };
 
-    Ok(resampled
-        .iter()
-        .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
-        .collect())
+    Ok(resampled.iter().map(|&s| f32_to_i16(s)).collect())
 }
 
 /// Ensures the file is 16 kHz mono 16-bit PCM WAV for cactus.exe, converting into a temp WAV if needed.
@@ -699,6 +714,7 @@ pub fn run() {
             live::live_debug_config,
             live::live_set_debug_audio,
             live::live_debug_files,
+            live::live_clear_debug_audio,
             live::live_inject_config,
             live::live_set_inject,
             live::live_commas_config,
@@ -745,5 +761,35 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn f32_to_i16_rounds_and_clamps_consistently() {
+        assert_eq!(f32_to_i16(0.0), 0);
+        assert_eq!(f32_to_i16(1.5), 32767);
+        assert_eq!(f32_to_i16(-1.5), -32767);
+        // 0.999985 * 32767.0 = 32766.508 -> rounds to 32767 instead of truncating to 32766
+        assert_eq!(f32_to_i16(0.999_985), 32767);
+    }
+
+    #[test]
+    fn decode_wav_to_mono_f32_streams_multiple_chunks() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "whistle_chunk_decode_test_{}.wav",
+            std::process::id()
+        ));
+        let samples: Vec<i16> = (0..(WAV_DECODE_CHUNK_FRAMES * 2 + 17))
+            .map(|i| if i % 2 == 0 { 16384 } else { -16384 })
+            .collect();
+        live::write_wav16(&wav_path, &samples).unwrap();
+
+        let info = read_wav_info(&wav_path).unwrap();
+        let decoded = decode_wav_to_mono_f32(&wav_path, &info).unwrap();
+        assert_eq!(decoded.len(), samples.len());
+        assert!((decoded[0] - 0.5).abs() < 1e-4);
+        assert!((decoded[1] + 0.5).abs() < 1e-4);
+        assert!((decoded[decoded.len() - 1] - 0.5).abs() < 1e-4);
+
+        let _ = std::fs::remove_file(&wav_path);
     }
 }
