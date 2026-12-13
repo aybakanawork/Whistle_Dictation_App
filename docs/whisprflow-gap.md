@@ -72,9 +72,13 @@ How to close it:
    frame are dropped, with 210 ms kept.
 3. Measure end to end, from the last speech frame to the text in the target app. **Done 2026-12-13.**
    One number per tick (`e2e_ms`), in the timing log and in the app telemetry.
-4. Next: decode only new audio after the last confirmed word. `word_timestamps` is already parsed by
-   `cactus_ffi.rs`, so the end time of the last confirmed word gives the next start point. This needs
-   an audio history that outlives one decode window.
+4. Decode only new audio after the last confirmed word. **Done 2026-12-13.** The live decoder asks
+   for `word_timestamps`, finds the end of the last confirmed word, and starts the next decode 400 ms
+   before it. That overlap gives the model the end of the last word, and the repeated words are
+   dropped before the comparison, so nothing is typed twice. The words after the boundary are
+   carried into the fresh comparison, so confirmation keeps its pace. A short tail waits for the
+   next tick, and a word the model did not time leaves the start unchanged.
+5. Next: a fixed test sentence that runs for 30 s, to show `process_ms` stays flat on screen.
 
 ## Gap 2: text quality
 
@@ -149,7 +153,7 @@ How to close it:
 
 1. Personal dictionary. **Done.** Keywords on every decode, exact-match replacement.
 2. Pause-aware window cut and trailing-silence trim, plus an end-to-end latency number. **Done.**
-3. Timestamped rolling window: decode from the last confirmed word.
+3. Timestamped rolling window: decode from the last confirmed word. **Done.**
 4. Undo and delete-last, then the paste path.
 5. Cleanup layer: case, final stop, filler words.
 6. Floating bar as a real window.

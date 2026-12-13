@@ -86,7 +86,7 @@ To transcribe a file, click **Transcribe Audio File...** and choose a 16 kHz, mo
 - Typing does not reach apps that run as administrator, because Windows blocks input from lower-privilege apps. Run the app elevated or dictate into a normal app.
 - `F8` is a global hotkey, so other apps will not get it while this app runs. If another app owns it, the app shows a notice. Use the Start button instead.
 - `F8` has no modifier, so it does not open any window or system menu in the app you dictate into. `Alt+Space` did, which could make the text cursor disappear in some apps.
-- A pause of 1 second inside an utterance ends the decode window, so each decode holds one phrase. Speech with no pause still grows to a 15-second cap, then cuts at a quiet point. Decoding from the last confirmed word is not built yet (Slice 4).
+- Each decode covers only the audio after the last confirmed word, plus a 400 ms overlap that is dropped before typing. Decode time stays the same as a session gets longer. A pause of 1 second also ends the window, and speech with no pause stops at a 15-second cap.
 - Stop on keyboard or mouse input is always on in live sessions. A key press or a click in any app ends dictation. A setting for this is planned.
 - Typed text cannot be undone from the app.
 - The floating bar is a preview inside the main window. A separate always-on-top window is planned.

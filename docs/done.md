@@ -1,5 +1,25 @@
 # Done
 
+## 2026-12-13 Step 3: decode from the end of the last confirmed word
+
+- Live decodes now ask for `word_timestamps`. The decoder keeps a sample offset for the current
+  utterance and decodes only the audio after the last confirmed word, so the decode length does not
+  grow with the session.
+- The next decode starts 400 ms before the end of the last confirmed word (`OVERLAP_SAMPLES`), so
+  the model hears where that word ended and does not misread the next one.
+- `strip_context` removes the words the overlap repeats before the comparison, so nothing is typed
+  twice. It ignores case and punctuation, and still drops the context when the head word is misread.
+- `confirmed_timed` matches the confirmed words to the model's timestamps in order and returns each
+  end time. When a word has no timestamp, the start stays where it is, so the pipeline falls back to
+  the whole window instead of guessing.
+- `Agreement::rebase` starts a fresh comparison at the new window and carries the tentative words, so
+  the next tick confirms them at once. Without it, every window would spend one tick learning words
+  it already had.
+- A tail shorter than 120 ms is not decoded. The next tick carries it.
+- Debug WAVs now hold the decoded slice, so the file matches what the model heard.
+- Verified: `cargo build`, `cargo test --lib`, `npm run build`.
+- Not verified: `process_ms` in a real long session, and the spelling of the first word after a move.
+
 ## 2026-12-13 Step 2: pause cuts, silence trim, and one latency number
 
 - A pause of 1.0 s inside an utterance now ends the decode window (`cut_at_pause`). The speech goes

@@ -18,6 +18,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agreement::Agreement;
+use crate::cactus_ffi::WordTimestamp;
 use crate::typing::MODIFIER_KEYS;
 use crate::HOTKEY_VK;
 use crate::worker_client::WorkerClient;
@@ -1491,6 +1492,86 @@ impl Pipeline {
     }
 }
 
+// Step 3: the next decode starts near the end of the last confirmed word.
+// A tail shorter than this is not worth a decode. The next tick carries the audio.
+const MIN_DECODE_SAMPLES: usize = FRAME * 4; // 120 ms
+// The next decode starts this far before the end of the last confirmed word, so the model hears
+// the end of that word and does not misread the start of the next one. The words it then repeats
+// are dropped before the comparison, so nothing is typed twice.
+const OVERLAP_SAMPLES: usize = 6_400; // 400 ms
+
+fn norm_word(word: &str) -> String {
+    word.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Each confirmed word with the end time the model gave it, matched in order against the model's
+/// word timestamps. `None` when a confirmed word is not in the timestamps.
+pub(crate) fn confirmed_timed(
+    confirmed: &[String],
+    words: &[WordTimestamp],
+) -> Option<Vec<(String, f64)>> {
+    if confirmed.is_empty() || words.is_empty() {
+        return None;
+    }
+    let mut wi = 0usize;
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(confirmed.len());
+    for word in confirmed {
+        let key = norm_word(word);
+        if key.is_empty() {
+            continue;
+        }
+        let mut hit = None;
+        while wi < words.len() {
+            let candidate = norm_word(&words[wi].word);
+            let candidate_end = words[wi].end;
+            wi += 1;
+            if candidate == key {
+                hit = Some(candidate_end);
+                break;
+            }
+        }
+        out.push((word.clone(), hit?));
+    }
+    Some(out)
+}
+
+/// Removes the words that the overlap decodes again, because they are already typed.
+/// The match ignores case and punctuation. A misread head word still drops the context when the
+/// last context word shows up near the start.
+pub(crate) fn strip_context(hypothesis: &str, context: &[String]) -> String {
+    if context.is_empty() {
+        return hypothesis.to_string();
+    }
+    let words: Vec<&str> = hypothesis.split_whitespace().collect();
+    let mut matched = 0usize;
+    while matched < context.len()
+        && matched < words.len()
+        && norm_word(words[matched]) == norm_word(&context[matched])
+    {
+        matched += 1;
+    }
+    if matched == 0 {
+        let last = norm_word(&context[context.len() - 1]);
+        if !last.is_empty() {
+            if let Some(pos) = words.iter().take(3).position(|w| norm_word(w) == last) {
+                matched = pos + 1;
+            }
+        }
+    }
+    words[matched..].join(" ")
+}
+
+fn join_text(first: &str, second: &str) -> String {
+    match (first.is_empty(), second.is_empty()) {
+        (true, _) => second.to_string(),
+        (false, true) => first.to_string(),
+        (false, false) => format!("{first} {second}"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decoder_thread(
     app: AppHandle,
@@ -1513,6 +1594,14 @@ fn decoder_thread(
     let mut current_utterance = u64::MAX;
     // True once any text has been typed this session. Later chunks then start with a space.
     let mut typed_any = false;
+    // Sample offset into this utterance's job buffer where the next decode starts.
+    let mut decode_start = 0usize;
+    // Confirmed words decoded from `decode_start`, in order. They give the next start point.
+    let mut window_confirmed: Vec<String> = Vec::new();
+    // Confirmed text before `decode_start`. It is already typed, so it is only for display.
+    let mut committed_prefix = String::new();
+    // Words that the overlap decodes again. They are dropped from the next hypothesis.
+    let mut context_words: Vec<String> = Vec::new();
 
     while let Ok(job) = jobs.recv() {
         if cancel_requested.load(Ordering::SeqCst) {
@@ -1522,8 +1611,25 @@ fn decoder_thread(
         if job.utterance != current_utterance {
             agreement = Agreement::new();
             current_utterance = job.utterance;
+            decode_start = 0;
+            window_confirmed.clear();
+            committed_prefix.clear();
+            context_words.clear();
         }
-        let window_sec = job.samples.len() as f32 / TARGET_RATE as f32;
+        let start = decode_start.min(job.samples.len());
+        let decoded = &job.samples[start..];
+        if decoded.len() < MIN_DECODE_SAMPLES {
+            // Nothing new after the last confirmed word. The next tick carries it.
+            timing_log(&format!(
+                "decode_skipped utt={} tick={} new_samples={}",
+                job.utterance,
+                job.tick,
+                decoded.len()
+            ));
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let window_sec = decoded.len() as f32 / TARGET_RATE as f32;
 
         // With the persistent worker, ticks stream f32 PCM in memory with zero disk I/O.
         // Only save a WAV to disk when debug audio is enabled on the final window of an utterance.
@@ -1545,7 +1651,7 @@ fn decoder_thread(
                         MAX_DEBUG_AUDIO_FILES.saturating_sub(1),
                         MAX_DEBUG_AUDIO_BYTES,
                     );
-                    write_wav16_f32(&path, &job.samples)
+                    write_wav16_f32(&path, decoded)
                 });
             match save_res {
                 Ok(()) => (shown, None),
@@ -1568,12 +1674,14 @@ fn decoder_thread(
             ));
             crate::transcribe_pcm_cancellable(
                 &worker,
-                &job.samples,
+                decoded,
                 language.as_deref(),
                 &terms,
                 Some(LIVE_THREADS),
                 allow_commas,
-                false,
+                // Word timestamps give the end of the last confirmed word, which is where the
+                // next decode starts.
+                true,
                 Some(&cancel_requested),
             )
             .map(|result| (started.elapsed().as_millis() as u64, result))
@@ -1604,7 +1712,10 @@ fn decoder_thread(
                     in_flight.fetch_sub(1, Ordering::SeqCst);
                     break;
                 }
-                let step = agreement.update(&result.text, job.final_flush);
+                // Drop the words the overlap repeated, so they are not typed a second time.
+                let hypothesis = strip_context(&result.text, &context_words);
+                context_words.clear();
+                let step = agreement.update(&hypothesis, job.final_flush);
                 // Only confirmed words are typed. Tentative words may still change.
                 let new_text = step.new_confirmed.join(" ");
                 let committed_new_count = step.new_confirmed.len();
@@ -1612,7 +1723,43 @@ fn decoder_thread(
                 let anchor_offset = step.anchor_offset;
                 let step_lcp_len = step.lcp_len;
                 let step_tentative_len = step.tentative.len();
-                let step_committed_count = step.committed_count;
+                window_confirmed.extend(step.new_confirmed.iter().cloned());
+                // Move the next decode to the end of the last confirmed word. The model then hears
+                // only new audio, so one tick costs the same at minute one and minute thirty.
+                let mut rebase = "no";
+                if let Some(timed) = confirmed_timed(&window_confirmed, &result.words) {
+                    if let Some(&(_, last_end)) = timed.last() {
+                        let end_samples = (start as f64 + last_end.max(0.0) * TARGET_RATE as f64)
+                            .round() as usize;
+                        let end_samples = end_samples.min(job.samples.len());
+                        // Step back a little, so the model hears where the last word ended.
+                        let next_start = end_samples
+                            .saturating_sub(OVERLAP_SAMPLES)
+                            .max(decode_start);
+                        if next_start > decode_start
+                            && job.samples.len() - next_start >= MIN_DECODE_SAMPLES
+                        {
+                            let overlap_sec =
+                                next_start.saturating_sub(start) as f64 / TARGET_RATE as f64;
+                            context_words = timed
+                                .iter()
+                                .filter(|(_, end)| *end > overlap_sec)
+                                .map(|(word, _)| word.clone())
+                                .collect();
+                            decode_start = next_start;
+                            committed_prefix =
+                                join_text(&committed_prefix, &agreement.confirmed_text());
+                            // Carry the tentative words, so the next decode confirms them at once
+                            // rather than spending a tick to learn them again.
+                            agreement.rebase(step.tentative.clone());
+                            window_confirmed.clear();
+                            rebase = "yes";
+                        }
+                    }
+                }
+                // Display text: words confirmed before this window, then this window's words.
+                let full_confirmed = join_text(&committed_prefix, &agreement.confirmed_text());
+                let full_committed_count = full_confirmed.split_whitespace().count();
 
                 // Skipped after an input stop, so the final flush does not type into the window the user moved to.
                 let stopped_by_input = app.state::<LiveState>().input_stopped.load(Ordering::SeqCst);
@@ -1673,27 +1820,29 @@ fn decoder_thread(
                     lcp_len: step_lcp_len,
                     anchor_offset,
                     anchor_method,
-                    committed_count: step_committed_count,
+                    committed_count: full_committed_count,
                     committed_new: committed_new_count,
                     tentative_count: step_tentative_len,
                     final_flush: job.final_flush,
-                    confirmed_text: agreement.confirmed_text(),
+                    confirmed_text: full_confirmed,
                     tentative_text: step.tentative.join(" "),
                     debug_wav,
                 };
                 let _ = app.emit("live-tick", event);
 
                 timing_log(&format!(
-                    "text_output utt={} tick={} anchor={} anchor_offset={} lcp={} committed_total={} committed_new={} tentative={} typing={}",
+                    "text_output utt={} tick={} anchor={} anchor_offset={} lcp={} committed_total={} committed_new={} tentative={} typing={} rebase={} decode_start={}",
                     job.utterance,
                     job.tick,
                     anchor_method,
                     anchor_offset,
                     step_lcp_len,
-                    step_committed_count,
+                    full_committed_count,
                     committed_new_count,
                     step_tentative_len,
-                    typing_note
+                    typing_note,
+                    rebase,
+                    decode_start
                 ));
             }
         }
@@ -1884,6 +2033,64 @@ mod tests {
             vad.step(0.015, FRAME);
         }
         assert!(vad.floor > initial_floor * 5.0);
+    }
+
+    fn sample_words() -> Vec<WordTimestamp> {
+        vec![
+            WordTimestamp {
+                word: "Hello".to_string(),
+                start: 0.0,
+                end: 0.4,
+                probability: 0.9,
+            },
+            WordTimestamp {
+                word: "world".to_string(),
+                start: 0.6,
+                end: 0.9,
+                probability: 0.9,
+            },
+            WordTimestamp {
+                word: "again".to_string(),
+                start: 1.2,
+                end: 1.5,
+                probability: 0.9,
+            },
+        ]
+    }
+
+    #[test]
+    fn confirmed_timed_matches_words_in_order() {
+        let words = sample_words();
+        let two = vec!["hello".to_string(), "world,".to_string()];
+        assert_eq!(
+            confirmed_timed(&two, &words),
+            Some(vec![("hello".to_string(), 0.4), ("world,".to_string(), 0.9)])
+        );
+        let one = vec!["again".to_string()];
+        assert_eq!(confirmed_timed(&one, &words), Some(vec![("again".to_string(), 1.5)]));
+        // A word the model never timed keeps the decode where it is.
+        let missing = vec!["missing".to_string()];
+        assert_eq!(confirmed_timed(&missing, &words), None);
+        assert_eq!(confirmed_timed(&[], &words), None);
+    }
+
+    #[test]
+    fn strip_context_drops_words_the_overlap_repeats() {
+        let ctx = vec!["three".to_string(), "four".to_string()];
+        assert_eq!(strip_context("three four five", &ctx), "five");
+        assert_eq!(strip_context("Three, FOUR five six", &ctx), "five six");
+        // A misread head word still drops the context through its last word.
+        assert_eq!(strip_context("four five", &ctx), "five");
+        // The last context word missed: keep the words the model gave.
+        assert_eq!(strip_context("five six", &ctx), "five six");
+        assert_eq!(strip_context("five", &[]), "five");
+    }
+
+    #[test]
+    fn join_text_keeps_one_space() {
+        assert_eq!(join_text("", "a b"), "a b");
+        assert_eq!(join_text("a", ""), "a");
+        assert_eq!(join_text("a", "b"), "a b");
     }
 
     #[test]

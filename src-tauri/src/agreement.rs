@@ -192,6 +192,14 @@ impl Agreement {
         self.confirmed.join(" ")
     }
 
+    /// Moves the comparison to a new window that starts after the confirmed words.
+    /// The carried tentative words become the previous tail, so the next hypothesis can
+    /// confirm them at once instead of spending a tick to learn them again.
+    pub fn rebase(&mut self, tentative: Vec<String>) {
+        self.confirmed.clear();
+        self.prev_tail = tentative;
+    }
+
     /// Feeds the latest full-window hypothesis. `final_flush` confirms everything left.
     pub fn update(&mut self, hypothesis: &str, final_flush: bool) -> Step {
         let cur: Vec<String> = hypothesis.split_whitespace().map(str::to_string).collect();
@@ -387,6 +395,22 @@ mod tests {
         assert_eq!(s3.lcp_len, 2);
         assert_eq!(s3.new_confirmed, vec!["two", "three"]);
         assert_eq!(s3.tentative, vec!["four"]);
+    }
+
+    #[test]
+    fn rebase_confirms_carried_tentative_words_on_the_next_hypothesis() {
+        let mut a = Agreement::new();
+        a.update("one two", false);
+        let s = a.update("one two three four", false);
+        assert_eq!(s.new_confirmed, vec!["one", "two"]);
+        assert_eq!(s.tentative, vec!["three", "four"]);
+
+        a.rebase(s.tentative.clone());
+        assert_eq!(a.confirmed_text(), "");
+
+        let next = a.update("three four five", false);
+        assert_eq!(next.new_confirmed, vec!["three", "four"]);
+        assert_eq!(next.tentative, vec!["five"]);
     }
 
     #[test]
