@@ -1,5 +1,20 @@
 # Done
 
+## 2026-12-13 Step 2: pause cuts, silence trim, and one latency number
+
+- A pause of 1.0 s inside an utterance now ends the decode window (`cut_at_pause`). The speech goes
+  out at once, and the pause becomes the 400 ms lead-in of the next window. A cut needs 3 s of audio,
+  so short phrases stay in one decode. The hard cap dropped from 30 s to 15 s.
+- A window that holds only the silence left by a pause sends no decode, so the model never gets
+  audio without speech.
+- `trim_trailing_silence` drops the silence after the last speech frame and keeps 210 ms. Every job
+  now sends the trimmed samples, so the decode window and `window_sec` match what the model hears.
+- New `e2e_ms` per tick: last speech frame to the text in the target app, or to the panel when
+  typing is off. Logged as `tick_latency`, and shown in the telemetry bar, the stage inspector, and
+  the tick table.
+- Verified: `cargo build`, `cargo test --lib`, `npm run build`.
+- Not verified: the new numbers with a real microphone session, and the effect on long dictation.
+
 ## 2026-12-13 Personal dictionary, and the Wispr Flow gap note
 
 - Wrote `docs/whisprflow-gap.md`: what Wispr Flow does, what this app does, the seven gaps, and the order to close them.

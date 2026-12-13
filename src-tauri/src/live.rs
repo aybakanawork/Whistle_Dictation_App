@@ -43,8 +43,17 @@ const DEBUG_DIR_NAME: &str = "debug_audio";
 // Retention caps for saved debug WAVs so disk usage stays bounded.
 const MAX_DEBUG_AUDIO_FILES: usize = 50;
 const MAX_DEBUG_AUDIO_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
-// ponytail: forced cut at 30 s so one decode stays bounded. Upgrade: sentence-boundary cuts.
-const MAX_WINDOW: usize = 30 * TARGET_RATE as usize;
+// A pause this long inside an utterance ends the current decode window, so the next decode
+// starts after the pause. The trailing silence becomes the lead-in of the next window.
+const PAUSE_CUT: usize = 16_000; // 1.0 s
+// Do not cut at a pause until the window holds this much audio. Short phrases stay in one decode.
+const MIN_PAUSE_CUT: usize = 3 * TARGET_RATE as usize; // 3 s
+// ponytail: hard cap so one decode stays bounded even with no pauses.
+const MAX_WINDOW: usize = 15 * TARGET_RATE as usize;
+// Silence after the last speech frame is dropped before a decode. A short tail stays, because
+// the model hears the end of a word better with a little room around it.
+const TRIM_RMS: f32 = 0.006;
+const TRIM_KEEP_FRAMES: usize = 7; // ~210 ms
 const RESAMPLE_CHUNK: usize = 1_024; // input frames per resampler call
 const LEVEL_EVERY_FRAMES: u32 = 3; // about 11 level updates per second
 // Worker runs with BELOW_NORMAL_PRIORITY_CLASS and 2 threads so WASAPI capture never starves.
@@ -121,6 +130,8 @@ struct TickEvent {
     vad_state: VadState,
     window_sec: f32,
     xruns: u32,
+    // End to end: last speech frame to the text in the target app (or in the panel).
+    e2e_ms: u64,
     // Unix ms of the last frame that had speech. The UI uses it to tell pauses from paragraph breaks.
     speech_end_ms: u64,
     // Runner / model stage
@@ -1139,6 +1150,39 @@ struct VadTracker {
 // Trailing lookback window searched for a low-energy cut point at MAX_WINDOW (1.5 s at 16 kHz).
 const CUT_LOOKBACK: usize = 24_000;
 
+fn frame_rms(frame: &[f32]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
+    }
+    (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt()
+}
+
+/// Returns one past the last frame above `threshold`, or 0 when the whole buffer is quiet.
+pub(crate) fn last_speech_frame(samples: &[f32], threshold: f32) -> usize {
+    let frames = samples.len() / FRAME;
+    for i in (0..frames).rev() {
+        if frame_rms(&samples[i * FRAME..(i + 1) * FRAME]) > threshold {
+            return i + 1;
+        }
+    }
+    0
+}
+
+/// How many samples to send to the model: the speech, plus a short tail, without the silence after it.
+/// A buffer with no speech at all is returned unchanged.
+pub(crate) fn trim_trailing_silence(samples: &[f32]) -> usize {
+    let end = last_speech_frame(samples, TRIM_RMS);
+    if end == 0 {
+        return samples.len();
+    }
+    ((end + TRIM_KEEP_FRAMES) * FRAME).min(samples.len())
+}
+
+// True when a pause inside an utterance is long enough, and the window is long enough, to cut it.
+fn should_cut_at_pause(state: VadState, silence_run: usize, buf_len: usize) -> bool {
+    state == VadState::Hangover && silence_run >= PAUSE_CUT && buf_len >= MIN_PAUSE_CUT
+}
+
 fn find_low_energy_cut_index(buf: &[f32], lookback: usize, frame: usize) -> usize {
     let step = frame.max(1);
     if buf.len() <= step {
@@ -1324,6 +1368,10 @@ impl Pipeline {
             }
         }
 
+        if should_cut_at_pause(self.vad.state, self.vad.silence_run, self.buf.len()) {
+            self.cut_at_pause();
+        }
+
         if self.vad.state != VadState::Silence && self.buf.len() >= MAX_WINDOW {
             self.cut_window();
         }
@@ -1354,10 +1402,23 @@ impl Pipeline {
         ));
     }
 
+    // Ends the current window at a natural pause, before the utterance ends. The speech goes out
+    // now, and the pause becomes the lead-in of the next window, so a long speech with pauses
+    // never grows into one large decode.
+    fn cut_at_pause(&mut self) {
+        let keep = PREROLL.min(self.buf.len());
+        let tail = self.buf.split_off(self.buf.len() - keep);
+        self.send_job(true);
+        self.buf = tail;
+        self.utterance = unix_ms().max(self.utterance + 1);
+    }
+
     // Flushes the utterance after prolonged silence. The last PREROLL samples of it become the
     // lead-in for the next utterance, so a new phrase does not start cold.
     fn end_utterance(&mut self) {
-        if !self.buf.is_empty() {
+        // A window that holds only the silence left by a pause cut sends nothing, so the model
+        // never gets a decode without speech.
+        if last_speech_frame(&self.buf, TRIM_RMS) > 0 {
             self.send_job(true);
         }
         let keep = self.buf.len().saturating_sub(PREROLL);
@@ -1411,10 +1472,12 @@ impl Pipeline {
         let queued_ticks = if final_flush { 0 } else { intervals.saturating_sub(1) };
 
         self.tick += 1;
+        // Drop the silence after the last speech frame, so the model and the clock only see speech.
+        let keep = trim_trailing_silence(&self.buf);
         let job = Job {
             tick: self.tick,
             utterance: self.utterance,
-            samples: self.buf.clone(),
+            samples: self.buf[..keep].to_vec(),
             final_flush,
             queued_ticks,
             rms_level: self.rms,
@@ -1550,32 +1613,6 @@ fn decoder_thread(
                 let step_lcp_len = step.lcp_len;
                 let step_tentative_len = step.tentative.len();
                 let step_committed_count = step.committed_count;
-                let event = TickEvent {
-                    tick: job.tick,
-                    utterance: job.utterance,
-                    sample_rate: TARGET_RATE,
-                    rms_level: job.rms_level,
-                    vad_state: job.vad_state,
-                    window_sec,
-                    xruns: job.xruns,
-                    speech_end_ms: job.speech_end_ms,
-                    process_ms,
-                    queued_ticks: job.queued_ticks,
-                    ttft_ms: result.ttft_ms,
-                    decode_tps: result.decode_tps,
-                    raw_text: result.runner_text.clone(),
-                    lcp_len: step_lcp_len,
-                    anchor_offset,
-                    anchor_method,
-                    committed_count: step_committed_count,
-                    committed_new: committed_new_count,
-                    tentative_count: step_tentative_len,
-                    final_flush: job.final_flush,
-                    confirmed_text: agreement.confirmed_text(),
-                    tentative_text: step.tentative.join(" "),
-                    debug_wav,
-                };
-                let _ = app.emit("live-tick", event);
 
                 // Skipped after an input stop, so the final flush does not type into the window the user moved to.
                 let stopped_by_input = app.state::<LiveState>().input_stopped.load(Ordering::SeqCst);
@@ -1606,6 +1643,46 @@ fn decoder_thread(
                 } else if stopped_by_input && !new_text.is_empty() {
                     typing_note = "skipped_input_stopped";
                 }
+                // End to end: last speech frame to the text in the target app, or to the panel
+                // when typing is off. Typing above has already happened, so this includes it.
+                let e2e_ms = if job.speech_end_ms == 0 {
+                    0
+                } else {
+                    unix_ms().saturating_sub(job.speech_end_ms)
+                };
+                timing_log(&format!(
+                    "tick_latency utt={} tick={} e2e_ms={} process_ms={} window_sec={:.2} typing={}",
+                    job.utterance, job.tick, e2e_ms, process_ms, window_sec, typing_note
+                ));
+
+                let event = TickEvent {
+                    tick: job.tick,
+                    utterance: job.utterance,
+                    sample_rate: TARGET_RATE,
+                    rms_level: job.rms_level,
+                    vad_state: job.vad_state,
+                    window_sec,
+                    xruns: job.xruns,
+                    e2e_ms,
+                    speech_end_ms: job.speech_end_ms,
+                    process_ms,
+                    queued_ticks: job.queued_ticks,
+                    ttft_ms: result.ttft_ms,
+                    decode_tps: result.decode_tps,
+                    raw_text: result.runner_text.clone(),
+                    lcp_len: step_lcp_len,
+                    anchor_offset,
+                    anchor_method,
+                    committed_count: step_committed_count,
+                    committed_new: committed_new_count,
+                    tentative_count: step_tentative_len,
+                    final_flush: job.final_flush,
+                    confirmed_text: agreement.confirmed_text(),
+                    tentative_text: step.tentative.join(" "),
+                    debug_wav,
+                };
+                let _ = app.emit("live-tick", event);
+
                 timing_log(&format!(
                     "text_output utt={} tick={} anchor={} anchor_offset={} lcp={} committed_total={} committed_new={} tentative={} typing={}",
                     job.utterance,
@@ -1807,6 +1884,31 @@ mod tests {
             vad.step(0.015, FRAME);
         }
         assert!(vad.floor > initial_floor * 5.0);
+    }
+
+    #[test]
+    fn trim_trailing_silence_keeps_speech_and_a_short_tail() {
+        let mut buf = vec![0.2f32; FRAME * 20];
+        buf.extend(vec![0.0f32; FRAME * 40]);
+        assert_eq!(trim_trailing_silence(&buf), (20 + TRIM_KEEP_FRAMES) * FRAME);
+
+        // A buffer of speech only keeps its full length plus the tail cap.
+        let speech = vec![0.2f32; FRAME * 10];
+        assert_eq!(trim_trailing_silence(&speech), speech.len());
+
+        // A quiet buffer is returned unchanged, so nothing is cut by accident.
+        let quiet = vec![0.0f32; FRAME * 10];
+        assert_eq!(trim_trailing_silence(&quiet), quiet.len());
+        assert_eq!(last_speech_frame(&quiet, TRIM_RMS), 0);
+    }
+
+    #[test]
+    fn pause_cut_needs_hangover_a_long_pause_and_enough_audio() {
+        assert!(should_cut_at_pause(VadState::Hangover, PAUSE_CUT, MIN_PAUSE_CUT));
+        assert!(!should_cut_at_pause(VadState::Speaking, PAUSE_CUT, MIN_PAUSE_CUT));
+        assert!(!should_cut_at_pause(VadState::Silence, PAUSE_CUT, MIN_PAUSE_CUT));
+        assert!(!should_cut_at_pause(VadState::Hangover, PAUSE_CUT - 1, MIN_PAUSE_CUT));
+        assert!(!should_cut_at_pause(VadState::Hangover, PAUSE_CUT, MIN_PAUSE_CUT - 1));
     }
 
     #[test]

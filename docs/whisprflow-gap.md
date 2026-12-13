@@ -65,13 +65,16 @@ window, so the last words of a long sentence wait seconds.
 
 How to close it:
 
-1. Cut the window at the last pause, not only at 30 s. The pause cut already exists for the 30 s cap
-   (`find_low_energy_cut_index`). Lower the cap to about 12 s.
-2. Trim trailing silence before each decode.
-3. Decode only new audio after the last confirmed word. `word_timestamps` is already parsed by
-   `cactus_ffi.rs`, so the end time of the last confirmed word gives the next start point.
-4. Measure end to end: key release, or the last speech frame, to the first typed character. Log one
-   number per tick. Then tune with data.
+1. Cut the window at the last pause, not only at the cap. **Done 2026-12-13.** A pause of 1.0 s
+   inside an utterance ends the window. The pause becomes the lead-in of the next window. The hard
+   cap is now 15 s, and the low-energy cut still applies when a speaker gives no pause.
+2. Trim trailing silence before each decode. **Done 2026-12-13.** The samples after the last speech
+   frame are dropped, with 210 ms kept.
+3. Measure end to end, from the last speech frame to the text in the target app. **Done 2026-12-13.**
+   One number per tick (`e2e_ms`), in the timing log and in the app telemetry.
+4. Next: decode only new audio after the last confirmed word. `word_timestamps` is already parsed by
+   `cactus_ffi.rs`, so the end time of the last confirmed word gives the next start point. This needs
+   an audio history that outlives one decode window.
 
 ## Gap 2: text quality
 
@@ -145,7 +148,7 @@ How to close it:
 ## Order of work
 
 1. Personal dictionary. **Done.** Keywords on every decode, exact-match replacement.
-2. Pause-aware window cut and trailing-silence trim, plus an end-to-end latency number.
+2. Pause-aware window cut and trailing-silence trim, plus an end-to-end latency number. **Done.**
 3. Timestamped rolling window: decode from the last confirmed word.
 4. Undo and delete-last, then the paste path.
 5. Cleanup layer: case, final stop, filler words.

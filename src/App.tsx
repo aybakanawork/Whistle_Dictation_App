@@ -77,6 +77,8 @@ type TickEvent = {
   window_sec: number;
   xruns: number;
   speech_end_ms: number;
+  // Last speech frame to the text in the target app, in ms.
+  e2e_ms: number;
   process_ms: number;
   debug_wav: string;
   queued_ticks: number;
@@ -1228,6 +1230,9 @@ function App() {
             <span>
               Input <strong>{liveInfo ? `${liveInfo.input_rate} Hz to 16000 Hz` : "-"}</strong>
             </span>
+            <span title="Last speech to text in the target app">
+              End to end <strong>{latest ? `${latest.e2e_ms} ms` : "-"}</strong>
+            </span>
             <span>
               Last tick <strong>{latest ? `${latest.process_ms} ms` : "-"}</strong>
             </span>
@@ -1318,6 +1323,7 @@ function App() {
                 </dl>
                 <dl>
                   <dt>Runner / model</dt>
+                  <dd>e2e_ms {latest ? latest.e2e_ms : "-"}</dd>
                   <dd>process_ms {latest ? latest.process_ms : "-"}</dd>
                   <dd>queued_ticks {latest ? latest.queued_ticks : "-"}</dd>
                   <dd>ttft_ms {latest ? latest.ttft_ms.toFixed(0) : "-"}</dd>
@@ -1345,7 +1351,8 @@ function App() {
                         <th scope="col">Tick</th>
                         <th scope="col">Utt</th>
                         <th scope="col">VAD</th>
-                        <th scope="col">ms</th>
+                        <th scope="col">Process</th>
+                        <th scope="col">E2E</th>
                         <th scope="col">Queued</th>
                         <th scope="col">Anchor</th>
                         <th scope="col">LCP</th>
@@ -1365,6 +1372,7 @@ function App() {
                             <td>{t.utterance}</td>
                             <td>{t.vad_state}</td>
                             <td>{t.process_ms}</td>
+                            <td>{t.e2e_ms}</td>
                             <td>{t.queued_ticks}</td>
                             <td>{t.anchor_method}@{t.anchor_offset}</td>
                             <td>{t.lcp_len}</td>
