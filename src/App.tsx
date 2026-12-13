@@ -1,12 +1,12 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 
 type Theme = "light" | "dark";
-type ViewMode = "full" | "floating" | "hidden";
+type ViewMode = "full" | "floating";
 type Model = "tiny" | "base" | "whistle";
 // "active_app" types confirmed text into the focused window. "window" keeps it in this panel only.
 type Destination = "window" | "active_app";
@@ -35,6 +35,20 @@ type TranscriptResult = {
   decode_tps: number;
   raw: string;
   stderr: string;
+  // Per-word model probabilities. Present only when word timestamps were requested.
+  words?: WordScore[];
+};
+
+// One word and the model's probability for it (0 to 1).
+type WordScore = { word: string; start: number; end: number; probability: number };
+
+// One row in the Debug audio results table.
+type BatchResult = {
+  text: string;
+  // Mean word probability (0 to 1), or null when the model gave no scores.
+  confidence: number | null;
+  // Up to three least certain words, such as "word 42%".
+  low: string[];
 };
 
 // Returned by live_debug_config. `dir` is where debug WAVs are saved.
@@ -111,7 +125,6 @@ const MODELS: { value: Model; label: string; note: string }[] = [
 const MODE_OPTIONS: { value: ViewMode; label: string }[] = [
   { value: "full", label: "Full" },
   { value: "floating", label: "Floating" },
-  { value: "hidden", label: "Hidden" },
 ];
 
 const THEME_OPTIONS: { value: Theme; label: string }[] = [
@@ -185,15 +198,51 @@ function escapeTableCell(text: string): string {
   return text.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ").trim();
 }
 
+// Mean word probability plus the weakest words, for the Debug audio table.
+function scoreWords(words: WordScore[] | undefined): Pick<BatchResult, "confidence" | "low"> {
+  const scored = (words ?? []).filter((w) => Number.isFinite(w.probability));
+  if (scored.length === 0) return { confidence: null, low: [] };
+  const confidence = scored.reduce((sum, w) => sum + w.probability, 0) / scored.length;
+  const low = [...scored]
+    .sort((a, b) => a.probability - b.probability)
+    .slice(0, 3)
+    .map((w) => `${w.word} ${Math.round(w.probability * 100)}%`);
+  return { confidence, low };
+}
+
+function confidenceLevel(confidence: number | null): "low" | "mid" | "high" {
+  if (confidence === null) return "low";
+  if (confidence < 0.7) return "low";
+  if (confidence < 0.9) return "mid";
+  return "high";
+}
+
+// Shows the mean word confidence of one Debug audio result.
+function ConfidenceCell({ result }: { result?: BatchResult }) {
+  if (!result || result.confidence === null) return <span className="conf-none">-</span>;
+  return (
+    <span
+      className={`conf conf-${confidenceLevel(result.confidence)}`}
+      title={
+        result.low.length > 0
+          ? `Least certain words: ${result.low.join(", ")}`
+          : "Mean word confidence"
+      }
+    >
+      {Math.round(result.confidence * 100)}%
+    </span>
+  );
+}
+
 function formatDebugResultsForAI(
   files: DebugFile[],
-  results: Record<string, string>,
+  results: Record<string, BatchResult>,
   lang: string,
   sourceDir: string,
 ): string {
   const transcribed = files.filter((f) => {
     const r = results[f.path];
-    return Boolean(r && r !== "...");
+    return Boolean(r && r.text && r.text !== "...");
   });
   const lines = [
     `Audio transcriptions (${transcribed.length}/${files.length} files, language: ${lang})`,
@@ -201,10 +250,16 @@ function formatDebugResultsForAI(
   if (sourceDir) {
     lines.push(`Source: ${sourceDir}`);
   }
-  lines.push("", "| File | Length (s) | Transcription |", "| --- | --- | --- |");
+  lines.push(
+    "",
+    "| File | Length (s) | Confidence | Transcription |",
+    "| --- | --- | --- | --- |",
+  );
   for (const f of transcribed) {
+    const r = results[f.path];
+    const conf = r.confidence === null ? "n/a" : `${Math.round(r.confidence * 100)}%`;
     lines.push(
-      `| ${escapeTableCell(f.name)} | ${f.seconds.toFixed(1)}s | ${escapeTableCell(results[f.path] ?? "")} |`,
+      `| ${escapeTableCell(f.name)} | ${f.seconds.toFixed(1)}s | ${conf} | ${escapeTableCell(r.text)} |`,
     );
   }
   return lines.join("\n");
@@ -242,7 +297,16 @@ type SavedPrefs = {
   allowCommas?: boolean;
   destination?: Destination;
   debugAudioEnabled?: boolean;
+  // Names and terms from Settings, one per line, kept as typed.
+  personalTerms?: string;
 };
+
+function termsFromText(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
 
 function loadPrefs(): SavedPrefs {
   try {
@@ -302,6 +366,10 @@ function App() {
   const [showDrafts, setShowDrafts] = useState(typeof prefs.showDrafts === "boolean" ? prefs.showDrafts : true);
   // Off keeps only "." and "?" in Whistle's text. On also keeps ",".
   const [allowCommas, setAllowCommas] = useState(typeof prefs.allowCommas === "boolean" ? prefs.allowCommas : false);
+  // One name or term per line. Rust gets the list; the model gets it as keywords.
+  const [personalTerms, setPersonalTerms] = useState(
+    typeof prefs.personalTerms === "string" ? prefs.personalTerms : "",
+  );
   const [destination, setDestination] = useState<Destination>(
     prefs.destination === "window" || prefs.destination === "active_app" ? prefs.destination : "active_app",
   );
@@ -331,19 +399,25 @@ function App() {
   // Debug audio tab: saved WAVs (or custom path audio) and their transcripts, keyed by path.
   const [tab, setTab] = useState<Tab>("live");
   const [debugFiles, setDebugFiles] = useState<DebugFile[]>([]);
-  const [batchResults, setBatchResults] = useState<Record<string, string>>({});
+  const [batchResults, setBatchResults] = useState<Record<string, BatchResult>>({});
   const [debugSourceInput, setDebugSourceInput] = useState("");
   const [activeDebugPath, setActiveDebugPath] = useState("");
+  // Checked rows in the Debug audio tab, keyed by path.
+  const [selectedDebug, setSelectedDebug] = useState<Record<string, boolean>>({});
+  // Path of the audio that is playing, or empty.
+  const [playingPath, setPlayingPath] = useState("");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const [copiedResults, setCopiedResults] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const copyTranscriptTimerRef = useRef<number | null>(null);
+  const termsTimerRef = useRef<number | null>(null);
   const batchCancelRef = useRef(false);
   const [result, setResult] = useState<TranscriptResult | null>(null);
   const [audioPath, setAudioPath] = useState("");
 
   const [error, setError] = useState("");
-  // Set when Alt+Space could not be registered. Empty when the shortcut works.
+  // Set when F8 could not be registered. Empty when the shortcut works.
   const [hotkeyError, setHotkeyError] = useState("");
   const [xruns, setXruns] = useState(0);
   const [debugAudio, setDebugAudio] = useState<DebugConfig | null>(null);
@@ -392,6 +466,9 @@ function App() {
       }
       if (copyTranscriptTimerRef.current !== null) {
         window.clearTimeout(copyTranscriptTimerRef.current);
+      }
+      if (termsTimerRef.current !== null) {
+        window.clearTimeout(termsTimerRef.current);
       }
     };
   }, []);
@@ -472,6 +549,16 @@ function App() {
         .catch((err) => setError(errorText(err)));
     }
 
+    if (typeof saved.personalTerms === "string") {
+      void invoke("live_set_terms", { terms: termsFromText(saved.personalTerms) }).catch((err) =>
+        setError(errorText(err)),
+      );
+    } else {
+      invoke<string[]>("live_terms_config")
+        .then((terms) => setPersonalTerms(terms.join("\n")))
+        .catch((err) => setError(errorText(err)));
+    }
+
     if (typeof saved.language === "string" && LANGUAGES.some((l) => l.code === saved.language)) {
       void invoke("live_set_language", {
         language: saved.language === "auto" ? null : saved.language,
@@ -522,6 +609,19 @@ function App() {
     }
   }
 
+  // Saves each edit, then sends the list to Rust after a short pause so typing stays smooth.
+  function changeTerms(text: string) {
+    setPersonalTerms(text);
+    savePrefs({ personalTerms: text });
+    if (termsTimerRef.current !== null) {
+      window.clearTimeout(termsTimerRef.current);
+    }
+    termsTimerRef.current = window.setTimeout(() => {
+      termsTimerRef.current = null;
+      void invoke("live_set_terms", { terms: termsFromText(text) }).catch((err) => setError(errorText(err)));
+    }, 400);
+  }
+
   async function setCommas(enabled: boolean) {
     try {
       await invoke("live_set_commas", { enabled });
@@ -542,7 +642,7 @@ function App() {
     }
   }
 
-  // Alt+Space is a global shortcut handled in Rust, so it also works from other apps. Alt+Shift+D switches Full and Floating.
+  // F8 is a global shortcut handled in Rust, so it also works from other apps. Alt+Shift+D switches Full and Floating.
   useEffect(() => {
     function onKeyDown(e: globalThis.KeyboardEvent) {
       if (e.altKey && e.shiftKey && e.code === "KeyD") {
@@ -657,11 +757,17 @@ function App() {
     const target = (pathOverride !== undefined ? pathOverride : activeDebugPath).trim();
     setError("");
     try {
-      setDebugFiles(
-        await invoke<DebugFile[]>("live_debug_files", {
-          path: target === "" ? null : target,
-        }),
-      );
+      stopAudio();
+      const files = await invoke<DebugFile[]>("live_debug_files", {
+        path: target === "" ? null : target,
+      });
+      setDebugFiles(files);
+      // Drop checks for files that are no longer listed.
+      setSelectedDebug((prev) => {
+        const next: Record<string, boolean> = {};
+        for (const f of files) if (prev[f.path]) next[f.path] = true;
+        return next;
+      });
     } catch (err) {
       setDebugFiles([]);
       setError(errorText(err));
@@ -713,39 +819,104 @@ function App() {
     await applyDebugPath(picked);
   }
 
-  // Transcribes the files one after another with the current language. A failure fills that row only.
-  async function transcribeAll() {
+  // Transcribes the given files one after another with the current language. A failure fills that row only.
+  async function transcribeFiles(files: DebugFile[]) {
+    if (files.length === 0) return;
     batchCancelRef.current = false;
     setBusy("batch");
     setError("");
     setCopiedResults(false);
     setBatchResults((prev) => {
       const next = { ...prev };
-      for (const f of debugFiles) delete next[f.path];
+      for (const f of files) delete next[f.path];
       return next;
     });
-    for (const f of debugFiles) {
+    for (const f of files) {
       if (batchCancelRef.current) break;
-      setBatchResults((prev) => ({ ...prev, [f.path]: "..." }));
-      let text: string;
+      setBatchResults((prev) => ({
+        ...prev,
+        [f.path]: { text: "...", confidence: null, low: [] },
+      }));
+      let result: BatchResult;
       try {
         const r = await invoke<TranscriptResult>("transcribe_audio_file", {
           path: f.path,
           language: language === "auto" ? null : language,
         });
-        text = r.text || "(empty)";
+        result = { text: r.text || "(empty)", ...scoreWords(r.words) };
       } catch (err) {
-        text = `Error: ${errorText(err)}`;
+        result = {
+          text: batchCancelRef.current ? "Cancelled" : `Error: ${errorText(err)}`,
+          confidence: null,
+          low: [],
+        };
       }
-      setBatchResults((prev) => ({ ...prev, [f.path]: text }));
+      setBatchResults((prev) => ({ ...prev, [f.path]: result }));
       if (batchCancelRef.current) break;
     }
     batchCancelRef.current = false;
     setBusy(null);
   }
 
+  function transcribeAll() {
+    return transcribeFiles(debugFiles);
+  }
+
+  function transcribeSelected() {
+    return transcribeFiles(debugFiles.filter((f) => selectedDebug[f.path]));
+  }
+
   function cancelBatch() {
     batchCancelRef.current = true;
+    void invoke("cancel_file_transcription").catch(() => {});
+  }
+
+  function stopAudio() {
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    }
+    setPlayingPath("");
+  }
+
+  function togglePlayFile(f: DebugFile) {
+    if (playingPath === f.path) {
+      stopAudio();
+      return;
+    }
+    stopAudio();
+    const el = audioRef.current;
+    if (!el) return;
+    setError("");
+    // The asset protocol serves the file to the webview without copying it.
+    el.src = convertFileSrc(f.path);
+    setPlayingPath(f.path);
+    void el.play().catch((err) => {
+      setPlayingPath("");
+      setError(`Could not play ${f.name}: ${errorText(err)}`);
+    });
+  }
+
+  function toggleDebugSelected(path: string) {
+    setSelectedDebug((prev) => {
+      const next = { ...prev };
+      if (next[path]) delete next[path];
+      else next[path] = true;
+      return next;
+    });
+  }
+
+  function toggleSelectAllDebug() {
+    const allSelected = debugFiles.length > 0 && debugFiles.every((f) => selectedDebug[f.path]);
+    if (allSelected) {
+      setSelectedDebug({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const f of debugFiles) next[f.path] = true;
+    setSelectedDebug(next);
   }
 
   async function clearSavedDebugAudio() {
@@ -845,31 +1016,6 @@ function App() {
 
   const controlsLocked = live || finishing || busy !== null;
 
-  if (mode === "hidden") {
-    return (
-      <div className="app" data-theme={theme}>
-        <div className="hidden-wrap">
-          <section className="hidden-card" aria-label="Hidden mode">
-            <h2>Whistle is running quietly</h2>
-            <p>
-              Press <kbd>Alt</kbd> + <kbd>Space</kbd> to start or stop live dictation, or{" "}
-              <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>D</kbd> to bring the window back.
-            </p>
-            <p>System tray integration is not built yet. This card is an in-app preview.</p>
-            <div className="row-wrap">
-              <button type="button" className="btn btn-primary" onClick={() => setMode("full")}>
-                Show full window
-              </button>
-              <button type="button" className="btn" onClick={() => setMode("floating")}>
-                Show floating bar
-              </button>
-            </div>
-          </section>
-        </div>
-      </div>
-    );
-  }
-
   if (mode === "floating") {
     const last = segments[segments.length - 1];
     return (
@@ -943,7 +1089,11 @@ function App() {
           <button type="button" className="btn btn-ghost" onClick={() => setMode("full")}>
             Expand
           </button>
-          <button type="button" className="btn btn-ghost" onClick={() => setMode("hidden")}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => void invoke("hide_main_window")}
+          >
             Hide
           </button>
         </div>
@@ -1142,7 +1292,7 @@ function App() {
               {live ? `VAD: ${vad}` : "VAD: off"}
             </span>
             <span className="hint">
-              <kbd>Alt</kbd> + <kbd>Space</kbd> start or stop, from any app
+              <kbd>F8</kbd> start or stop, from any app
             </span>
           </div>
 
@@ -1257,8 +1407,10 @@ function App() {
         {tab === "debug" && (() => {
           const hasBatchResults = debugFiles.some((f) => {
             const r = batchResults[f.path];
-            return Boolean(r && r !== "...");
+            return Boolean(r && r.text && r.text !== "...");
           });
+          const selectedCount = debugFiles.filter((f) => selectedDebug[f.path]).length;
+          const allSelected = debugFiles.length > 0 && selectedCount === debugFiles.length;
           return (
           <main className="main-col">
             <div className="canvas-head">
@@ -1294,6 +1446,15 @@ function App() {
                     Cancel
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void transcribeSelected()}
+                  disabled={controlsLocked || selectedCount === 0}
+                  title="Transcribe only the checked files"
+                >
+                  {busy === "batch" ? "Transcribing..." : `Transcribe selected (${selectedCount})`}
+                </button>
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -1379,23 +1540,60 @@ function App() {
                 <table>
                   <thead>
                     <tr>
+                      <th scope="col" className="col-pick">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all files"
+                          checked={allSelected}
+                          onChange={toggleSelectAllDebug}
+                        />
+                      </th>
+                      <th scope="col" className="col-play">
+                        Play
+                      </th>
                       <th scope="col">File</th>
                       <th scope="col">Sec</th>
+                      <th scope="col" className="col-conf">
+                        Conf.
+                      </th>
                       <th scope="col">Result</th>
                     </tr>
                   </thead>
                   <tbody>
                     {debugFiles.map((f) => (
-                      <tr key={f.path}>
+                      <tr key={f.path} data-playing={playingPath === f.path}>
+                        <td className="col-pick">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${f.name}`}
+                            checked={Boolean(selectedDebug[f.path])}
+                            onChange={() => toggleDebugSelected(f.path)}
+                          />
+                        </td>
+                        <td className="col-play">
+                          <button
+                            type="button"
+                            className="play-btn"
+                            aria-pressed={playingPath === f.path}
+                            title={playingPath === f.path ? `Stop ${f.name}` : `Play ${f.name}`}
+                            onClick={() => togglePlayFile(f)}
+                          >
+                            {playingPath === f.path ? "Stop" : "Play"}
+                          </button>
+                        </td>
                         <td>{f.name}</td>
                         <td>{f.seconds.toFixed(1)}</td>
-                        <td className="tick-text">{batchResults[f.path] ?? ""}</td>
+                        <td className="col-conf">
+                          <ConfidenceCell result={batchResults[f.path]} />
+                        </td>
+                        <td className="tick-text">{batchResults[f.path]?.text ?? ""}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               )}
             </div>
+            <audio ref={audioRef} onEnded={stopAudio} hidden />
           </main>
           );
         })()}
@@ -1443,6 +1641,25 @@ function App() {
               </select>
               <p className="muted">
                 Applies when a session starts. Auto-detect lets Whistle pick the language.
+              </p>
+            </div>
+
+            <div className="group">
+              <label className="label" htmlFor="terms">
+                Names and terms
+              </label>
+              <textarea
+                id="terms"
+                className="terms"
+                rows={4}
+                spellCheck={false}
+                value={personalTerms}
+                placeholder={"One per line, for example:\nWispr Flow\nJan de Vries\nKubernetes"}
+                onChange={(e) => changeTerms(e.target.value)}
+              />
+              <p className="muted">
+                Whistle gets these words to spell them right. The text also uses the spelling you
+                type here.
               </p>
             </div>
 

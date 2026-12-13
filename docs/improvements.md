@@ -72,10 +72,11 @@ Engineering audit of `src/` and `src-tauri/src/` documenting concrete bugs, pipe
 - **Reason:** Words spoken across the 30 s mark were cut in half without context, and hitting 30 s during trailing silence left `Hangover` active so the remaining silence was flushed as a separate empty-speech utterance (risking hallucinations).
 - **Fix:** Added `find_low_energy_cut_index` (1.5 s lookback), carried the post-cut tail forward via `split_off`, and closed `Hangover` cuts cleanly into `Silence` via `end_utterance()` + `reset_to_silence()`. Covered by `tests/bugs.test.tsx` (`2.3`) and `live::tests`.
 
-### 2.4 Per-tick `cactus.exe` spawning and full-window re-decoding
-- **Where:** `src-tauri/src/live.rs` (`L1138-1156`), `src-tauri/src/lib.rs` (`L422-559`), `src-tauri/vendor/cactus/cactus.h` (`L16-80`)
-- **Issue:** Each 2 s tick writes a WAV file to disk, spawns `cactus.exe`, reloads `whistle.cact` (16.9 MB), and re-decodes 0..30 s from scratch.
-- **Reason:** Repeated process startup, model loading, and growing decode windows drive up `process_ms`, cause `queued_ticks` skips on longer utterances, and increase CPU contention with the capture thread. Keeping the model warm (via a persistent worker or `llvm-mingw` FFI against `libcactus.a`, noting the `libc++` vs `libstdc++` constraint in `docs/troubleshooting.md`) and bounding the decode window (`docs/roadmap.md` Slice 4) would substantially cut latency.
+### 2.4 Per-tick `cactus.exe` spawning and full-window re-decoding — **PERSISTENT WORKER FIXED (2026-12-12)**
+- **Where:** `src-tauri/src/cactus_ffi.rs`, `src-tauri/src/worker_protocol.rs`, `src-tauri/src/worker_server.rs`, `src-tauri/src/worker_client.rs`, `src-tauri/src/main.rs`, `src-tauri/src/live.rs`, `src-tauri/src/lib.rs`
+- **Issue:** Each 2 s tick wrote a WAV file to disk, spawned `cactus.exe`, reloaded `whistle.cact` (16.9 MB), and re-decoded 0..30 s from scratch.
+- **Fix (Option B — Persistent Rust Worker):** Replaced per-call `cactus.exe` spawning and temp WAV writes with a persistent `whistle-dictation-app.exe --worker` subprocess launched at `BELOW_NORMAL_PRIORITY_CLASS` inside a Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`). The worker loads `libcactus.dll` and `whistle.cact` once on startup (pre-warmed asynchronously), accepts raw in-memory 16 kHz mono `f32` PCM over a length-prefixed binary pipe, preserves ~12 ms hard-cancellation (`live_cancel` and `cancel_file_transcription`), and auto-recovers after cancel or crash. Covered by `cactus_ffi::tests`, `worker_protocol::tests`, `worker_server::tests`, and `src-tauri/tests/worker_integration.rs`.
+- **Remaining:** Bounding the rolling decode window via `word_timestamps` (`docs/roadmap.md` Slice 4 v0.8) is now unblocked by `libcactus.dll`'s timestamp support.
 
 ### 2.5 Full-file WAV buffering and inconsistent float-to-i16 conversion — **FIXED (2026-12-11)**
 - **Where:** `src-tauri/src/lib.rs` (`L288-360`, `L401`), `src-tauri/src/live.rs` (`L1209`)

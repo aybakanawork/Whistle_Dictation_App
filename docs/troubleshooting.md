@@ -20,7 +20,7 @@
 
 - Signature: `undefined reference to 'std::__1::basic_string<char, ...>::append(char const*)'`, `undefined reference to 'operator delete(void*)'`, `undefined reference to '__gxx_personality_seh0'`, `undefined reference to 'vtable for std::length_error'` when linking any program against `libcactus.a` with `gcc` (x86_64-w64-mingw32, gcc 16.1.0).
 - Root cause: `libcactus.a` has one member, `cactus.cpp.obj` (PE x86-64 COFF). Its C++ imports use the `std::__1::` namespace, which is LLVM libc++. MinGW gcc ships `libstdc++` only (`std::__cxx11::`), so the symbols cannot resolve. The archive also imports UCRT (`__acrt_iob_func`) and clang-style helpers (`___chkstk_ms`), so it was built with clang targeting MinGW, not with gcc.
-- Status: blocked. A fix needs either a libc++ build for MinGW (the llvm-mingw toolchain ships one) or a different Cactus artifact built for the gnu target. Not applied yet; awaiting a decision.
+- Status: resolved via `libcactus.dll`. Cactus publishes a prebuilt self-contained C-ABI `libcactus.dll` (via `cactus engine` / runtime wheel) that statically links `libc++` and only imports `KERNEL32.dll` + Windows UCRT. `src-tauri/src/cactus_ffi.rs` loads `libcactus.dll` dynamically via `LoadLibraryW` inside the persistent `--worker` subprocess, requiring no C++ compiler or static linking against `libcactus.a`.
 - Verified with: `nm -g --defined-only libcactus.a` (14 `cactus_*` exports) and a probe link (`gcc probe.c -L. -lcactus`).
 
 ## Background runner `cwd` prefix fails on this machine
@@ -53,12 +53,10 @@
 - Any frontend code with `core:default` can call it with any path. The command only transcribes a file that passes the WAV header check. Otherwise it returns an error without running `cactus.exe`.
 - Remaining exposure: the header is read from any path the user account can read. Valid WAV contents are sent back to the UI as text. Acceptable for a local single-user app. Revisit if the app loads remote content.
 
-## Each live tick reloads whistle.cact because cactus.exe is one-shot
+## Each live tick reloads whistle.cact because cactus.exe is one-shot (RESOLVED)
 
-- Signature: `process_ms` in the stage inspector is the full cost of one `cactus.exe` run, including model load. If it's above 2000 ms, ticks are skipped and `queued_ticks` grows.
-- Root cause: the CLI loads `whistle.cact` on every call. The Live pipeline calls it every tick.
-- Status: open, not measured yet on a live session. First check `process_ms` for real speech.
-- Upgrade path: `cactus.exe --serve` keeps the model loaded, but its documented endpoint is text (`POST /complete`), not audio. Audio streaming would need a different interface or the FFI route.
+- Root cause: the legacy CLI runner loaded `whistle.cact` on every call and required writing a temp WAV per tick.
+- Fix applied: replaced `cactus.exe` with a persistent `whistle-dictation-app.exe --worker` subprocess (`worker_client.rs` / `worker_server.rs` / `cactus_ffi.rs`) that loads `libcactus.dll` and `whistle.cact` once at startup (pre-warmed asynchronously), runs at `BELOW_NORMAL_PRIORITY_CLASS` inside a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Windows Job Object, and streams raw `f32` PCM over a length-prefixed binary pipe with ~12 ms hard-cancellation and automatic respawn recovery.
 
 ## Live VAD thresholds are untuned
 

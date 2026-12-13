@@ -1,12 +1,11 @@
 //! Live microphone dictation.
 //!
-//! Capture (cpal) -> 16 kHz mono (rubato) -> 30 ms VAD frames -> utterance buffer
-//! -> one decoder thread that runs cactus.exe every 2 s while speech is active
+//! Capture (cpal) -> 16 kHz mono f32 (rubato) -> 30 ms VAD frames -> utterance buffer
+//! -> one decoder thread that sends in-memory f32 PCM to the persistent `--worker` every 2 s
 //! -> LocalAgreement-2 -> events for the UI.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -20,6 +19,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::agreement::Agreement;
 use crate::typing::MODIFIER_KEYS;
+use crate::HOTKEY_VK;
+use crate::worker_client::WorkerClient;
 
 const TARGET_RATE: u32 = 16_000;
 const FRAME: usize = 480; // 30 ms at 16 kHz
@@ -30,9 +31,9 @@ const PAUSE_HANG: usize = 8_800; // 550 ms
 // Continuous silence this long ends the utterance: final flush, then the agreement state resets.
 const UTTERANCE_END: usize = 27_200; // 1.7 s
 const TICK: Duration = Duration::from_secs(2);
-// Debug recordings: each decode window is saved as the exact WAV that cactus.exe reads.
-// The toggle is in the UI. This sets its value at app start. Change it here to default to off.
-const DEBUG_AUDIO_DEFAULT: bool = true;
+// Debug recordings: when enabled, the final window of each utterance is saved as a 16 kHz WAV.
+// The toggle is in the UI. Off by default.
+const DEBUG_AUDIO_DEFAULT: bool = false;
 // Type confirmed text into the focused app. The UI toggle changes this at runtime.
 const INJECT_DEFAULT: bool = true;
 // Keep commas in Whistle's text. Off keeps only "." and "?". The UI toggle changes this at runtime.
@@ -46,9 +47,8 @@ const MAX_DEBUG_AUDIO_BYTES: u64 = 50 * 1024 * 1024; // 50 MB
 const MAX_WINDOW: usize = 30 * TARGET_RATE as usize;
 const RESAMPLE_CHUNK: usize = 1_024; // input frames per resampler call
 const LEVEL_EVERY_FRAMES: u32 = 3; // about 11 level updates per second
-// ponytail: cactus.exe defaults to up to 4 threads, which can starve the audio thread (xruns).
-// Two threads leave cores free for capture. Raise it if decodes are too slow.
-const LIVE_THREADS: u32 = 2;
+// Worker runs with BELOW_NORMAL_PRIORITY_CLASS and 2 threads so WASAPI capture never starves.
+pub(crate) const LIVE_THREADS: u32 = 2;
 // Requested capture callback size in frames. Used only when the device's advertised range includes it.
 const LIVE_BUFFER_FRAMES: u32 = 1_024;
 // Recycled capture buffers. The audio callback reuses them instead of allocating every callback.
@@ -78,7 +78,7 @@ struct XrunEvent {
 struct Job {
     tick: u64,
     utterance: u64,
-    samples: Vec<i16>,
+    samples: Vec<f32>,
     final_flush: bool,
     queued_ticks: u32,
     rms_level: f32,
@@ -150,7 +150,6 @@ pub struct LiveState {
     pending_jobs: Arc<AtomicUsize>,
     stop_requested: Arc<AtomicBool>,
     cancel_requested: Arc<AtomicBool>,
-    active_child: Arc<Mutex<Option<Child>>>,
     decoder_handle: Mutex<Option<thread::JoinHandle<()>>>,
     debug_audio: Arc<AtomicBool>,
     inject: Arc<AtomicBool>,
@@ -158,7 +157,10 @@ pub struct LiveState {
     input_stopped: AtomicBool,
     pub(crate) allow_commas: AtomicBool,
     pub(crate) selected_language: Mutex<Option<String>>,
+    // Names and terms from Settings. They go to the model as keywords, and to the text as exact spellings.
+    pub(crate) personal_terms: Mutex<Vec<String>>,
     pub(crate) file_busy: AtomicBool,
+    pub(crate) file_cancel: Arc<AtomicBool>,
 }
 
 impl LiveState {
@@ -170,14 +172,15 @@ impl LiveState {
             pending_jobs: Arc::new(AtomicUsize::new(0)),
             stop_requested: Arc::new(AtomicBool::new(false)),
             cancel_requested: Arc::new(AtomicBool::new(false)),
-            active_child: Arc::new(Mutex::new(None)),
             decoder_handle: Mutex::new(None),
             debug_audio: Arc::new(AtomicBool::new(DEBUG_AUDIO_DEFAULT)),
             inject: Arc::new(AtomicBool::new(INJECT_DEFAULT)),
             input_stopped: AtomicBool::new(false),
             allow_commas: AtomicBool::new(ALLOW_COMMAS_DEFAULT),
             selected_language: Mutex::new(None),
+            personal_terms: Mutex::new(Vec::new()),
             file_busy: AtomicBool::new(false),
+            file_cancel: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -201,6 +204,22 @@ impl LiveState {
             .and_then(|slot| slot.clone())
     }
 
+    pub(crate) fn set_terms(&self, terms: Vec<String>) -> Result<(), String> {
+        let mut slot = self
+            .personal_terms
+            .lock()
+            .map_err(|_| "Terms lock poisoned".to_string())?;
+        *slot = normalize_terms(terms);
+        Ok(())
+    }
+
+    pub(crate) fn terms(&self) -> Vec<String> {
+        self.personal_terms
+            .lock()
+            .map(|slot| slot.clone())
+            .unwrap_or_default()
+    }
+
     pub(crate) fn try_begin_file_job(&self) -> Result<(), String> {
         if self.capturing.load(Ordering::SeqCst) || self.transcribing.load(Ordering::SeqCst) {
             return Err("Stop live dictation before transcribing a file.".to_string());
@@ -212,6 +231,7 @@ impl LiveState {
             self.file_busy.store(false, Ordering::SeqCst);
             return Err("Stop live dictation before transcribing a file.".to_string());
         }
+        self.file_cancel.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -225,6 +245,30 @@ impl LiveState {
         }
         Ok(())
     }
+}
+
+// Caps keep one decode's keyword list small. Terms are trimmed, de-duplicated (ignoring case),
+// and limited to MAX_TERMS entries of MAX_TERM_CHARS characters each.
+const MAX_TERMS: usize = 200;
+const MAX_TERM_CHARS: usize = 60;
+
+pub(crate) fn normalize_terms(terms: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for term in terms {
+        let joined = term.split_whitespace().collect::<Vec<_>>().join(" ");
+        let trimmed: String = joined.chars().take(MAX_TERM_CHARS).collect();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if out.iter().any(|t| t.to_lowercase() == trimmed.to_lowercase()) {
+            continue;
+        }
+        out.push(trimmed);
+        if out.len() >= MAX_TERMS {
+            break;
+        }
+    }
+    out
 }
 
 fn current_state(state: &LiveState) -> StateEvent {
@@ -491,15 +535,13 @@ fn request_stop(app: &AppHandle) {
     }
 }
 
-// Hard-cancels capture and kills any in-flight or queued decode immediately.
+// Hard-cancels capture and immediately terminates any in-flight decode via the worker's kill handle.
 fn request_cancel(app: &AppHandle) {
     let state = app.state::<LiveState>();
     state.cancel_requested.store(true, Ordering::SeqCst);
     state.stop_requested.store(true, Ordering::SeqCst);
-    if let Ok(mut child_slot) = state.active_child.lock() {
-        if let Some(child) = child_slot.as_mut() {
-            let _ = child.kill();
-        }
+    if state.transcribing.load(Ordering::SeqCst) {
+        app.state::<Arc<WorkerClient>>().cancel_active();
     }
     let tx = state.tx.lock().ok().and_then(|mut slot| slot.take());
     if let Some(tx) = tx {
@@ -510,14 +552,12 @@ fn request_cancel(app: &AppHandle) {
 }
 
 // Virtual-key codes used by the stop-on-input watch.
-const VK_SPACE: u16 = 0x20;
-const VK_MENU: u16 = 0x12; // Alt
 const VK_CAPITAL: u16 = 0x14; // Caps Lock
 const VK_NUMLOCK: u16 = 0x90;
 const VK_SCROLL: u16 = 0x91;
 // SendInput sends our own typed text as VK_PACKET. That is not a physical key, so it is ignored.
 const VK_PACKET: u16 = 0xE7;
-// Ignore presses during the first 450 ms so Alt+Space key-release skew never cancels a new session.
+// Ignore presses during the first 450 ms so the hotkey press never cancels a new session.
 const INPUT_STOP_GRACE: Duration = Duration::from_millis(450);
 
 #[link(name = "user32")]
@@ -525,14 +565,15 @@ unsafe extern "system" {
     fn GetAsyncKeyState(v_key: i32) -> i16;
 }
 
-pub(crate) fn should_count_vk(vk: u16, alt_down: bool) -> bool {
+pub(crate) fn should_count_vk(vk: u16) -> bool {
     if vk == 0 || vk > 0xFE {
         return false;
     }
     if MODIFIER_KEYS.contains(&vk) || vk == VK_PACKET {
         return false;
     }
-    if vk == VK_SPACE && alt_down {
+    // The dictation hotkey must not stop the session it just started.
+    if vk == HOTKEY_VK {
         return false;
     }
     if matches!(vk, VK_CAPITAL | VK_NUMLOCK | VK_SCROLL) {
@@ -566,7 +607,7 @@ pub(crate) fn should_count_vk(vk: u16, alt_down: bool) -> bool {
 fn stop_on_input(app: AppHandle) {
     let state = app.state::<LiveState>();
     let started = Instant::now();
-    // Drop presses from before the watch began, such as the Alt+Space that started the session.
+    // Drop presses from before the watch began, such as the hotkey that started the session.
     input_pressed();
     while state.capturing.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(30));
@@ -586,13 +627,11 @@ fn stop_on_input(app: AppHandle) {
 
 // True if a qualifying key or mouse button was pressed since the last call.
 fn input_pressed() -> bool {
-    // Alt+Space is the dictation hotkey, so its Space press does not count.
-    let alt_down = unsafe { GetAsyncKeyState(i32::from(VK_MENU)) } < 0;
     let mut pressed = false;
     // Read every key on each call, so each press is consumed exactly once.
     for vk in 1..=0xFE_u16 {
         let bits = unsafe { GetAsyncKeyState(i32::from(vk)) };
-        let counts = (bits & 1) != 0 && should_count_vk(vk, alt_down);
+        let counts = (bits & 1) != 0 && should_count_vk(vk);
         pressed |= counts;
     }
     pressed
@@ -622,6 +661,17 @@ pub fn live_language_config(app: AppHandle) -> Option<String> {
 #[tauri::command]
 pub fn live_set_language(app: AppHandle, language: Option<String>) -> Result<(), String> {
     app.state::<LiveState>().set_language(language)
+}
+
+// Names and terms from Settings. Read by live, fixture, and file decodes.
+#[tauri::command]
+pub fn live_terms_config(app: AppHandle) -> Vec<String> {
+    app.state::<LiveState>().terms()
+}
+
+#[tauri::command]
+pub fn live_set_terms(app: AppHandle, terms: Vec<String>) -> Result<(), String> {
+    app.state::<LiveState>().set_terms(terms)
 }
 
 // Whether commas are kept in the text. Used by live decodes and the file commands.
@@ -680,14 +730,10 @@ struct DecoderGuard {
     app: AppHandle,
     transcribing: Arc<AtomicBool>,
     pending_jobs: Arc<AtomicUsize>,
-    active_child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Drop for DecoderGuard {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.active_child.lock() {
-            *slot = None;
-        }
         self.pending_jobs.store(0, Ordering::SeqCst);
         self.transcribing.store(false, Ordering::SeqCst);
         emit_state(&self.app);
@@ -738,7 +784,6 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
     let pending_jobs = state.pending_jobs.clone();
     let stop_requested = state.stop_requested.clone();
     let cancel_requested = state.cancel_requested.clone();
-    let active_child = state.active_child.clone();
     let inject = state.inject.clone();
     let thread_app = app.clone();
     let thread_tx = tx.clone();
@@ -754,7 +799,6 @@ fn start(app: AppHandle, language: Option<String>) -> Result<LiveInfo, String> {
             pending_jobs,
             stop_requested,
             cancel_requested,
-            active_child,
             debug,
             inject,
         )
@@ -806,7 +850,6 @@ fn pipeline_thread(
     pending_jobs: Arc<AtomicUsize>,
     stop_requested: Arc<AtomicBool>,
     cancel_requested: Arc<AtomicBool>,
-    active_child: Arc<Mutex<Option<Child>>>,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
 ) {
@@ -831,7 +874,6 @@ fn pipeline_thread(
         pool,
     } = capture;
 
-    let wav = std::env::temp_dir().join(format!("whistle_live_{}.wav", std::process::id()));
     let (job_tx, job_rx) = mpsc::channel::<Job>();
     transcribing.store(true, Ordering::SeqCst);
     {
@@ -839,17 +881,17 @@ fn pipeline_thread(
         let in_flight = pending_jobs.clone();
         let capturing_flag = capturing.clone();
         let cancel_flag = cancel_requested.clone();
+        let worker = app.state::<Arc<WorkerClient>>().inner().clone();
         let handle = thread::spawn(move || {
             decoder_thread(
                 dec_app,
+                worker,
                 language,
                 job_rx,
                 in_flight,
                 capturing_flag,
                 transcribing,
                 cancel_flag,
-                active_child,
-                wav,
                 debug,
                 inject,
             )
@@ -1097,7 +1139,7 @@ struct VadTracker {
 // Trailing lookback window searched for a low-energy cut point at MAX_WINDOW (1.5 s at 16 kHz).
 const CUT_LOOKBACK: usize = 24_000;
 
-fn find_low_energy_cut_index(buf: &[i16], lookback: usize, frame: usize) -> usize {
+fn find_low_energy_cut_index(buf: &[f32], lookback: usize, frame: usize) -> usize {
     let step = frame.max(1);
     if buf.len() <= step {
         return buf.len();
@@ -1113,7 +1155,7 @@ fn find_low_energy_cut_index(buf: &[i16], lookback: usize, frame: usize) -> usiz
         let energy = slice
             .iter()
             .map(|&s| {
-                let v = s as f64;
+                let v = f64::from(s);
                 v * v
             })
             .sum::<f64>()
@@ -1224,8 +1266,8 @@ struct Pipeline {
     in_flight: Arc<AtomicUsize>,
     vad: VadTracker,
     rms: f32,
-    preroll: Vec<i16>,
-    buf: Vec<i16>,
+    preroll: Vec<f32>,
+    buf: Vec<f32>,
     utterance: u64,
     last_speech_ms: u64,
     tick: u64,
@@ -1261,24 +1303,23 @@ impl Pipeline {
         if speech {
             self.last_speech_ms = unix_ms();
         }
-        let pcm: Vec<i16> = frame.iter().map(|&x| crate::f32_to_i16(x)).collect();
 
         match transition {
             VadTransition::UtteranceStarted => {
                 self.start_utterance();
-                self.buf.extend_from_slice(&pcm);
+                self.buf.extend_from_slice(frame);
             }
             VadTransition::UtteranceEnded => {
-                self.buf.extend_from_slice(&pcm);
+                self.buf.extend_from_slice(frame);
                 self.end_utterance();
             }
             VadTransition::None => {
                 if self.vad.state == VadState::Silence {
-                    self.preroll.extend_from_slice(&pcm);
+                    self.preroll.extend_from_slice(frame);
                     let excess = self.preroll.len().saturating_sub(PREROLL);
                     self.preroll.drain(..excess);
                 } else {
-                    self.buf.extend_from_slice(&pcm);
+                    self.buf.extend_from_slice(frame);
                 }
             }
         }
@@ -1390,14 +1431,13 @@ impl Pipeline {
 #[allow(clippy::too_many_arguments)]
 fn decoder_thread(
     app: AppHandle,
+    worker: Arc<WorkerClient>,
     language: Option<String>,
     jobs: Receiver<Job>,
     in_flight: Arc<AtomicUsize>,
     capturing: Arc<AtomicBool>,
     transcribing: Arc<AtomicBool>,
     cancel_requested: Arc<AtomicBool>,
-    active_child: Arc<Mutex<Option<Child>>>,
-    wav: PathBuf,
     debug: DebugSink,
     inject: Arc<AtomicBool>,
 ) {
@@ -1405,7 +1445,6 @@ fn decoder_thread(
         app: app.clone(),
         transcribing,
         pending_jobs: in_flight.clone(),
-        active_child: active_child.clone(),
     };
     let mut agreement = Agreement::new();
     let mut current_utterance = u64::MAX;
@@ -1423,11 +1462,10 @@ fn decoder_thread(
         }
         let window_sec = job.samples.len() as f32 / TARGET_RATE as f32;
 
-        // The window is written once, to the file cactus.exe reads. With debug audio on, the final
-        // window of an utterance is a timestamped file in the debug folder and stays on disk. Ticks
-        // only repeat its start, so they use the reused temp file, removed when the session ends.
+        // With the persistent worker, ticks stream f32 PCM in memory with zero disk I/O.
+        // Only save a WAV to disk when debug audio is enabled on the final window of an utterance.
         let debug_on = debug.enabled.load(Ordering::SeqCst) && job.final_flush;
-        let (target, debug_wav) = if debug_on {
+        let (debug_wav, debug_err) = if debug_on {
             let name = format!(
                 "dictation_{}_utt{}_tick{:03}.wav",
                 file_stamp(unix_ms()),
@@ -1436,45 +1474,47 @@ fn decoder_thread(
             );
             let path = debug.dir.join(name);
             let shown = path.display().to_string();
-            (path, shown)
-        } else {
-            (wav.clone(), String::new())
-        };
-
-        let prepared = if debug_on {
-            std::fs::create_dir_all(&debug.dir)
-                .map(|()| {
+            let save_res = std::fs::create_dir_all(&debug.dir)
+                .map_err(|e| format!("Cannot create the debug audio folder: {e}"))
+                .and_then(|()| {
                     let _ = prune_debug_audio(
                         &debug.dir,
                         MAX_DEBUG_AUDIO_FILES.saturating_sub(1),
                         MAX_DEBUG_AUDIO_BYTES,
                     );
-                })
-                .map_err(|e| crate::WhistleError::Failed(format!("Cannot create the debug audio folder: {e}")))
+                    write_wav16_f32(&path, &job.samples)
+                });
+            match save_res {
+                Ok(()) => (shown, None),
+                Err(e) => (String::new(), Some(e)),
+            }
         } else {
-            Ok(())
+            (String::new(), None)
         };
-        let outcome = prepared
-            .and_then(|()| write_wav16(&target, &job.samples).map_err(crate::WhistleError::Failed))
-            .and_then(|()| {
-                let started = Instant::now();
-                let allow_commas = commas_enabled(&app);
-                timing_log(&format!(
-                    "decode_start utt={} tick={} window_sec={:.2} final_flush={}",
-                    job.utterance, job.tick, window_sec, job.final_flush
-                ));
-                let vendor_dir = crate::resolve_vendor_dir(&app);
-                let result = crate::run_whistle_cancellable(
-                    &vendor_dir,
-                    &target,
-                    language.as_deref(),
-                    Some(LIVE_THREADS),
-                    allow_commas,
-                    Some(&active_child),
-                    Some(&cancel_requested),
-                )?;
-                Ok((started.elapsed().as_millis() as u64, result))
-            });
+
+        let outcome = if let Some(err) = debug_err {
+            Err(crate::WhistleError::Failed(err))
+        } else {
+            let started = Instant::now();
+            let allow_commas = commas_enabled(&app);
+            // Read the dictionary every tick, so a change in Settings applies to the next decode.
+            let terms = app.state::<LiveState>().terms();
+            timing_log(&format!(
+                "decode_start utt={} tick={} window_sec={:.2} final_flush={} terms={}",
+                job.utterance, job.tick, window_sec, job.final_flush, terms.len()
+            ));
+            crate::transcribe_pcm_cancellable(
+                &worker,
+                &job.samples,
+                language.as_deref(),
+                &terms,
+                Some(LIVE_THREADS),
+                allow_commas,
+                false,
+                Some(&cancel_requested),
+            )
+            .map(|result| (started.elapsed().as_millis() as u64, result))
+        };
 
         match outcome {
             Err(crate::WhistleError::Cancelled) => {
@@ -1585,8 +1625,6 @@ fn decoder_thread(
             emit_state(&app);
         }
     }
-
-    let _ = std::fs::remove_file(&wav);
 }
 
 fn timing_log(msg: &str) {
@@ -1622,6 +1660,12 @@ fn file_stamp(unix_ms: u64) -> String {
     format!("{y:04}{m:02}{d:02}_{h:02}{mi:02}{s:02}_{ms:03}")
 }
 
+// Writes 16 kHz mono 16-bit PCM with a canonical 44-byte header from f32 samples using rounded f32_to_i16.
+pub(crate) fn write_wav16_f32(path: &Path, samples: &[f32]) -> Result<(), String> {
+    let i16_samples: Vec<i16> = samples.iter().map(|&s| crate::f32_to_i16(s)).collect();
+    write_wav16(path, &i16_samples)
+}
+
 // Writes 16 kHz mono 16-bit PCM with a canonical 44-byte header.
 pub(crate) fn write_wav16(path: &Path, samples: &[i16]) -> Result<(), String> {
     let data_len = (samples.len() * 2) as u32;
@@ -1649,6 +1693,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_state_defaults_debug_audio_to_off() {
+        let state = LiveState::new();
+        assert!(!state.debug_audio.load(Ordering::SeqCst));
+    }
+
+    #[test]
     fn live_state_persists_and_validates_selected_language() {
         let state = LiveState::new();
         assert_eq!(state.language(), None);
@@ -1665,6 +1715,36 @@ mod tests {
         let err = state.set_language(Some("xx".to_string())).unwrap_err();
         assert!(err.contains("Unsupported language code"));
         assert_eq!(state.language(), None);
+    }
+
+    #[test]
+    fn personal_terms_are_trimmed_deduplicated_and_capped() {
+        let out = normalize_terms(vec![
+            "  Jan   de Vries ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "jan DE vries".to_string(),
+            "Wispr Flow".to_string(),
+        ]);
+        assert_eq!(out, vec!["Jan de Vries", "Wispr Flow"]);
+
+        let long = "a".repeat(MAX_TERM_CHARS + 20);
+        let cut = normalize_terms(vec![long]);
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].len(), MAX_TERM_CHARS);
+
+        let many: Vec<String> = (0..MAX_TERMS + 5).map(|i| format!("term{i}")).collect();
+        assert_eq!(normalize_terms(many).len(), MAX_TERMS);
+    }
+
+    #[test]
+    fn live_state_keeps_terms_set_from_settings() {
+        let state = LiveState::new();
+        assert!(state.terms().is_empty());
+        state
+            .set_terms(vec!["Whistle".to_string(), "Whistle".to_string()])
+            .unwrap();
+        assert_eq!(state.terms(), vec!["Whistle"]);
     }
 
     #[test]
@@ -1689,15 +1769,15 @@ mod tests {
 
     #[test]
     fn should_count_vk_filters_modifiers_locks_and_media_keys() {
-        assert!(!should_count_vk(0x14, false)); // VK_CAPITAL
-        assert!(!should_count_vk(0x90, false)); // VK_NUMLOCK
-        assert!(!should_count_vk(0xAF, false)); // VK_VOLUME_UP
-        assert!(!should_count_vk(0x10, false)); // VK_SHIFT
-        assert!(!should_count_vk(VK_PACKET, false));
-        assert!(!should_count_vk(VK_SPACE, true)); // Alt+Space hotkey
-        assert!(should_count_vk(VK_SPACE, false));
-        assert!(should_count_vk(0x41, false)); // 'A'
-        assert!(should_count_vk(0x01, false)); // VK_LBUTTON
+        assert!(!should_count_vk(0x14)); // VK_CAPITAL
+        assert!(!should_count_vk(0x90)); // VK_NUMLOCK
+        assert!(!should_count_vk(0xAF)); // VK_VOLUME_UP
+        assert!(!should_count_vk(0x10)); // VK_SHIFT
+        assert!(!should_count_vk(VK_PACKET));
+        assert!(!should_count_vk(HOTKEY_VK)); // F8 hotkey
+        assert!(should_count_vk(0x20)); // VK_SPACE is normal input again
+        assert!(should_count_vk(0x41)); // 'A'
+        assert!(should_count_vk(0x01)); // VK_LBUTTON
     }
 
     #[test]
@@ -1731,12 +1811,12 @@ mod tests {
 
     #[test]
     fn find_low_energy_cut_index_prefers_quiet_valley_in_lookback() {
-        let mut buf = vec![12_000i16; FRAME * 10];
+        let mut buf = vec![0.4f32; FRAME * 10];
         // Insert a quiet valley at frame 7 (indices 7*FRAME .. 8*FRAME).
         let quiet_start = FRAME * 7;
         let quiet_end = FRAME * 8;
         for s in &mut buf[quiet_start..quiet_end] {
-            *s = 5;
+            *s = 0.0002;
         }
         let cut = find_low_energy_cut_index(&buf, FRAME * 5, FRAME);
         assert_eq!(cut, quiet_end);

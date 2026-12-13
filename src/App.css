@@ -469,6 +469,22 @@ kbd {
   width: 100%;
 }
 
+.settings textarea.terms {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 13px/1.5 inherit;
+  resize: vertical;
+}
+
+.settings textarea.terms:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .switch {
   position: relative;
   width: 40px;
@@ -539,39 +555,6 @@ kbd {
 
 .pill-error {
   color: var(--err);
-}
-
-/* Hidden / tray preview card */
-.hidden-wrap {
-  display: grid;
-  place-items: center;
-  min-height: 100vh;
-  padding: 24px;
-}
-
-.hidden-card {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  width: 100%;
-  max-width: 420px;
-  padding: 28px;
-  border-radius: 20px;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  box-shadow: var(--shadow);
-}
-
-.hidden-card h2 {
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.hidden-card p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1.6;
 }
 
 .row-wrap {
@@ -701,6 +684,63 @@ kbd {
   white-space: normal;
   min-width: 240px;
   color: var(--text);
+}
+
+.tick-log .col-pick,
+.tick-log .col-play,
+.tick-log .col-conf {
+  width: 1%;
+}
+
+.conf {
+  font-variant-numeric: tabular-nums;
+}
+
+.conf-low {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.conf-mid {
+  color: var(--warn);
+  opacity: 0.75;
+}
+
+.conf-high {
+  color: var(--text);
+}
+
+.conf-none {
+  opacity: 0.5;
+}
+
+.tick-log tr[data-playing="true"] td {
+  background: var(--surface-2);
+}
+
+.play-btn {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.play-btn:hover {
+  border-color: var(--accent);
+}
+
+.play-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.play-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .notice {

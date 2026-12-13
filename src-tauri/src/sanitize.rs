@@ -55,6 +55,12 @@ fn mark_rank(c: char) -> u8 {
 // ponytail: symbols become spaces, so "email@host.com" reads as "email host.com". A tokenizer that
 // keeps such words whole would fix this. Upgrade only if this shows up in real dictation.
 pub fn sanitize_transcript_text(raw: &str, allow_commas: bool) -> String {
+    // Block common dummy outputs from models (e.g. "Thank you.")
+    let lower = raw.trim().to_lowercase();
+    if lower == "thank you." || lower == "thank you" || lower == "thanks." || lower == "thanks" {
+        return String::new();
+    }
+
     let cleaned = strip_non_speech_tags(raw);
     // Step 1: map each character. Ellipsis becomes a full stop, so the repeat check below collapses it.
     let chars: Vec<char> = cleaned.chars().map(|c| if c == '…' { '.' } else { c }).collect();
@@ -109,6 +115,84 @@ pub fn sanitize_transcript_text(raw: &str, allow_commas: bool) -> String {
     out
 }
 
+// Personal dictionary. The user types names and terms in Settings, one per line.
+// The model gets them as keywords, and the output gets the exact spelling the user typed.
+
+// A key must hold at least this many letters or digits, so a stray "C" cannot rewrite single letters.
+const MIN_TERM_KEY_CHARS: usize = 2;
+
+// Lowercases one char only when the result is one char. Text such as 'İ' maps to two chars,
+// so it never matches. Matching stays correct for common Latin letters and digits.
+fn lower_char(c: char) -> Option<char> {
+    let mut it = c.to_lowercase();
+    match (it.next(), it.next()) {
+        (Some(a), None) => Some(a),
+        _ => None,
+    }
+}
+
+fn key_char(c: char, fallback: char) -> char {
+    lower_char(c).unwrap_or(fallback)
+}
+
+/// Returns `text` with each term replaced by the exact spelling the user typed.
+/// Matching ignores case and needs whole words, so `Jan` does not match `January`.
+/// Longer terms win, so `New York` beats `York`.
+pub fn apply_personal_terms(text: &str, terms: &[String], allow_commas: bool) -> String {
+    if text.is_empty() || terms.is_empty() {
+        return text.to_string();
+    }
+
+    let mut pairs: Vec<(Vec<char>, String)> = Vec::new();
+    for term in terms {
+        let replacement = term.trim();
+        if replacement.is_empty() {
+            continue;
+        }
+        let key: Vec<char> = sanitize_transcript_text(replacement, allow_commas)
+            .chars()
+            .map(|c| key_char(c, c))
+            .collect();
+        if key.iter().filter(|c| c.is_alphanumeric()).count() < MIN_TERM_KEY_CHARS {
+            continue;
+        }
+        pairs.push((key, replacement.to_string()));
+    }
+    if pairs.is_empty() {
+        return text.to_string();
+    }
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let at_word_start = i == 0 || !chars[i - 1].is_alphanumeric();
+        if at_word_start {
+            let hit = pairs.iter().find(|(key, _)| {
+                let end = i + key.len();
+                if end > chars.len() {
+                    return false;
+                }
+                if end != chars.len() && chars[end].is_alphanumeric() {
+                    return false;
+                }
+                key.iter()
+                    .zip(&chars[i..end])
+                    .all(|(&k, &t)| key_char(t, t) == k)
+            });
+            if let Some((key, replacement)) = hit {
+                out.push_str(replacement);
+                i += key.len();
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 fn is_digit(c: Option<char>) -> bool {
     c.is_some_and(|c| c.is_ascii_digit())
 }
@@ -120,6 +204,7 @@ fn joins(prev: Option<char>, next: Option<char>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::apply_personal_terms;
     use super::sanitize_transcript_text as s;
 
     #[test]
@@ -159,6 +244,46 @@ mod tests {
     fn strips_bracketed_non_speech_tags() {
         assert_eq!(s("[BLANK_AUDIO]", false), "");
         assert_eq!(s("hello [MUSIC] world (sighs)", false), "hello world");
+    }
+
+    #[test]
+    fn blocks_dummy_outputs() {
+        assert_eq!(s("Thank you.", false), "");
+        assert_eq!(s("thank you", false), "");
+        assert_eq!(s("  Thanks.  ", false), "");
+        assert_eq!(s("Thanks", false), "");
+        // Ensure it doesn't block real sentences containing these words
+        assert_eq!(s("Thank you for the help.", false), "Thank you for the help.");
+    }
+
+    #[test]
+    fn personal_terms_replace_whole_words_and_keep_the_typed_spelling() {
+        let terms = vec!["Wispr Flow".to_string(), "Jan".to_string()];
+        assert_eq!(
+            apply_personal_terms("I use wispr flow with jan", &terms, false),
+            "I use Wispr Flow with Jan"
+        );
+        // A longer term wins over a shorter one.
+        let terms = vec!["York".to_string(), "New York".to_string()];
+        assert_eq!(
+            apply_personal_terms("new york and york", &terms, false),
+            "New York and York"
+        );
+    }
+
+    #[test]
+    fn personal_terms_never_match_inside_a_longer_word() {
+        let terms = vec!["Jan".to_string()];
+        assert_eq!(apply_personal_terms("January was cold", &terms, false), "January was cold");
+        assert_eq!(apply_personal_terms("myjan is odd", &terms, false), "myjan is odd");
+        assert_eq!(apply_personal_terms("Jan.", &terms, false), "Jan.");
+    }
+
+    #[test]
+    fn personal_terms_ignore_terms_without_enough_letters() {
+        let terms = vec!["C".to_string(), "  ".to_string()];
+        assert_eq!(apply_personal_terms("C sharp and c", &terms, false), "C sharp and c");
+        assert_eq!(apply_personal_terms("hello", &[], false), "hello");
     }
 
     #[test]

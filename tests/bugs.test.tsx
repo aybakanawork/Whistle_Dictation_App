@@ -302,6 +302,8 @@ let mockDebugFiles: Array<{ name: string; path: string; seconds: number }> = [];
 let transcribeFileHandler: ((path: string) => Promise<Record<string, unknown>>) | null = null;
 
 mock.module("@tauri-apps/api/core", () => ({
+  // The Debug audio tab builds a webview URL for playback.
+  convertFileSrc: (path: string) => `asset://localhost/${encodeURIComponent(path)}`,
   invoke: async (cmd: string, args?: Record<string, unknown>) => {
     invokeCalls.push({ cmd, args });
     switch (cmd) {
@@ -788,9 +790,7 @@ describe("TDD validation of next 3 bugs (2.3, 2.5, and 3.1)", () => {
 
     const liveRsPath = path.resolve(import.meta.dir, "../src-tauri/src/live.rs");
     const liveRs = fs.readFileSync(liveRsPath, "utf8");
-    const onFrameIdx = liveRs.indexOf("fn on_frame(");
-    const onFrameSection = liveRs.slice(onFrameIdx, liveRs.indexOf("fn start_utterance("));
-    expect(onFrameSection).toMatch(/\.round\(\)|f32_to_i16/);
+    expect(liveRs).toMatch(/f32_to_i16/);
   });
 
   test("Bug 3.1: typing.rs must only release actually held modifier keys and chunk large SendInput batches", () => {
@@ -955,7 +955,8 @@ describe("TDD validation of next 3 bugs (3.2, 3.3, and 4.2)", () => {
       });
     });
 
-    // After Cancel, b.wav must not have been transcribed
+    // After Cancel, backend cancel_file_transcription was called and b.wav was not transcribed
+    expect(invokeCalls.some((c) => c.cmd === "cancel_file_transcription")).toBe(true);
     expect(transcribedPaths).toEqual(["C:\\temp\\a.wav"]);
   });
 

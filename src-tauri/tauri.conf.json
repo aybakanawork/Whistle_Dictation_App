@@ -14,18 +14,23 @@
       {
         "title": "Whistle Dictation",
         "width": 800,
-        "height": 600
+        "height": 600,
+        "visible": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["**"]
+      }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
     "resources": [
-      "vendor/cactus/cactus.exe",
+      "vendor/cactus/libcactus.dll",
       "vendor/cactus/whistle.cact",
       "fixtures/test_16k_mono.wav"
     ],

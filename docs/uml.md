@@ -463,7 +463,6 @@ classDiagram
         <<union type>>
         full
         floating
-        hidden
     }
 
     class Destination {

@@ -1,25 +1,36 @@
 mod agreement;
+pub mod cactus_ffi;
 mod live;
 mod sanitize;
 mod typing;
+pub mod worker_client;
+pub mod worker_protocol;
+mod worker_server;
 
-use sanitize::sanitize_transcript_text;
+use sanitize::{apply_personal_terms, sanitize_transcript_text};
 
-// Starts or stops live dictation from any app. Change this to use another shortcut.
-const HOTKEY: &str = "Alt+Space";
+// Starts or stops live dictation from any app. Change this and HOTKEY_VK together.
+const HOTKEY: &str = "F8";
+// Virtual-key code of HOTKEY, so the stop-on-input watch ignores the hotkey press itself.
+// 0x77 = VK_F8.
+pub(crate) const HOTKEY_VK: u16 = 0x77;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+use cactus_ffi::WordTimestamp;
+use worker_client::WorkerClient;
 
 // Set once in setup(). None means HOTKEY is registered. Some holds the notice the UI shows.
 struct HotkeyStatus(Option<String>);
@@ -27,6 +38,74 @@ struct HotkeyStatus(Option<String>);
 #[tauri::command]
 fn hotkey_error(status: State<HotkeyStatus>) -> Option<String> {
     status.0.clone()
+}
+
+// Brings the main window back from the tray or from the hidden start.
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+// Hides the window without stopping anything. The tray icon brings it back.
+#[tauri::command]
+fn hide_main_window(app: AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+// Tray icon: the only way in and out of a window that is hidden. Left click shows the window.
+fn setup_tray(app: &AppHandle) -> Result<(), String> {
+    let menu_err = |e: tauri::Error| e.to_string();
+    let toggle = MenuItem::with_id(
+        app,
+        "toggle",
+        format!("Start / stop dictation ({HOTKEY})"),
+        true,
+        None::<&str>,
+    )
+    .map_err(menu_err)?;
+    let show = MenuItem::with_id(app, "show", "Show window", true, None::<&str>).map_err(menu_err)?;
+    let hide = MenuItem::with_id(app, "hide", "Hide window", true, None::<&str>).map_err(menu_err)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>).map_err(menu_err)?;
+    let menu = Menu::with_items(app, &[&toggle, &show, &hide, &quit]).map_err(menu_err)?;
+
+    // Without an icon the tray entry is invisible on Windows, so treat this as a failure.
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .ok_or("the app window icon is missing")?;
+
+    let tray = TrayIconBuilder::with_id("whistle")
+        .icon(icon)
+        .tooltip(format!("Whistle Dictation. {HOTKEY} to dictate."))
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "toggle" => live::toggle_from_hotkey(app.clone()),
+            "show" => show_main_window(app),
+            "hide" => hide_main_window(app.clone()),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)
+        .map_err(|e| e.to_string())?;
+    // The icon is removed when its last handle is dropped, so keep it in app state.
+    app.manage(tray);
+    Ok(())
 }
 
 // Dev-only fallbacks; release builds resolve bundled resources via resource_dir().
@@ -40,7 +119,7 @@ fn resolve_vendor_dir_from(resource_dir: Option<&Path>, exe_dir: Option<&Path>, 
         exe_dir.map(|d| d.join("resources").join("vendor").join("cactus")),
     ];
     for candidate in candidates.into_iter().flatten() {
-        if candidate.join("cactus.exe").is_file() && candidate.join("whistle.cact").is_file() {
+        if candidate.join("libcactus.dll").is_file() && candidate.join("whistle.cact").is_file() {
             return candidate;
         }
     }
@@ -73,17 +152,13 @@ fn resolve_fixture_wav(app: &AppHandle) -> PathBuf {
     resolve_fixture_wav_from(res.as_deref(), exe.as_deref(), Path::new(FIXTURE_WAV))
 }
 
-// Whistle's native target WAV format; other PCM/float WAVs (and non-WAV files if ffmpeg is on PATH) are converted into a temp file.
+// Whistle's native target sample format (16 kHz mono f32). Other PCM/float WAVs (and non-WAV files if ffmpeg is on PATH) are decoded/resampled in memory.
 const WAVE_FORMAT_PCM: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const REQUIRED_RATE: u32 = 16_000;
-const REQUIRED_CHANNELS: u16 = 1;
-const REQUIRED_BITS: u16 = 16;
 
-static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
-
-// Languages cactus.exe --audio-language accepts for Whistle. "auto" is handled by the UI by omitting the flag.
+// Languages supported by Whistle. "auto" is handled by the UI by omitting the language option.
 const WHISTLE_LANGUAGES: [&str; 7] = ["en", "de", "fr", "es", "it", "nl", "pl"];
 
 pub(crate) fn validate_language(language: Option<&str>) -> Result<(), String> {
@@ -95,31 +170,20 @@ pub(crate) fn validate_language(language: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// The single JSON line cactus.exe prints on stdout.
-#[derive(Deserialize)]
-struct RunnerOutput {
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    language: String,
-    #[serde(default)]
-    ttft_ms: f64,
-    #[serde(default)]
-    decode_tps: f64,
-}
-
 /// What the UI receives: the parsed fields plus the raw streams for debugging.
 #[derive(Serialize)]
-struct TranscriptResult {
+pub(crate) struct TranscriptResult {
     // Sanitized for display, typing, and LocalAgreement-2.
-    text: String,
-    // Exactly what cactus.exe returned, trimmed. Shown in the raw view.
-    runner_text: String,
-    language: String,
-    ttft_ms: f64,
-    decode_tps: f64,
-    raw: String,
-    stderr: String,
+    pub(crate) text: String,
+    // Exactly what Whistle returned, trimmed. Shown in the raw view.
+    pub(crate) runner_text: String,
+    pub(crate) language: String,
+    pub(crate) ttft_ms: f64,
+    pub(crate) decode_tps: f64,
+    pub(crate) raw: String,
+    pub(crate) stderr: String,
+    // Per-word probabilities from the model, in 0..1. Empty unless word timestamps are requested.
+    pub(crate) words: Vec<WordTimestamp>,
 }
 
 struct WavInfo {
@@ -267,24 +331,6 @@ pub(crate) fn audio_duration_seconds(path: &Path, use_ffprobe: bool) -> f32 {
     0.0
 }
 
-struct PreparedAudio {
-    path: PathBuf,
-    temp: bool,
-}
-
-impl Drop for PreparedAudio {
-    fn drop(&mut self) {
-        if self.temp {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-fn next_temp_wav_path() -> PathBuf {
-    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("whistle_file_{}_{}.wav", std::process::id(), seq))
-}
-
 pub(crate) fn f32_to_i16(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
@@ -360,82 +406,72 @@ fn decode_wav_to_mono_f32(path: &Path, info: &WavInfo) -> Result<Vec<f32>, Strin
     Ok(mono)
 }
 
-fn resample_to_16k_i16(mono: &[f32], in_rate: u32) -> Result<Vec<i16>, String> {
+fn resample_to_16k_f32(mono: &[f32], in_rate: u32) -> Result<Vec<f32>, String> {
     if mono.is_empty() {
         return Ok(Vec::new());
     }
-    let resampled: Vec<f32> = if in_rate == REQUIRED_RATE {
-        mono.to_vec()
-    } else {
-        use rubato::{FftFixedIn, Resampler};
-        let mut resampler = FftFixedIn::<f32>::new(in_rate as usize, REQUIRED_RATE as usize, 1024, 2, 1)
-            .map_err(|e| format!("Cannot create resampler for {in_rate} Hz: {e}"))?;
-        let delay = resampler.output_delay();
-        let expected_len =
-            ((mono.len() as f64) * (REQUIRED_RATE as f64) / (in_rate as f64)).round() as usize;
-        let mut out16 = Vec::with_capacity(expected_len + delay + 1024);
-        let mut pos = 0usize;
-        let mut tail_rounds = 0usize;
-        while pos < mono.len() || (out16.len() < expected_len + delay && tail_rounds < 16) {
-            if pos >= mono.len() {
-                tail_rounds += 1;
-            }
-            let need = resampler.input_frames_next();
-            let end = (pos + need).min(mono.len());
-            let mut chunk = Vec::with_capacity(need);
-            if pos < mono.len() {
-                chunk.extend_from_slice(&mono[pos..end]);
-            }
-            chunk.resize(need, 0.0);
-            pos = end;
-            let out = resampler
-                .process(&[chunk], None)
-                .map_err(|e| format!("Resampler failed: {e}"))?;
-            out16.extend_from_slice(&out[0]);
+    if in_rate == REQUIRED_RATE {
+        return Ok(mono.to_vec());
+    }
+    use rubato::{FftFixedIn, Resampler};
+    let mut resampler = FftFixedIn::<f32>::new(in_rate as usize, REQUIRED_RATE as usize, 1024, 2, 1)
+        .map_err(|e| format!("Cannot create resampler for {in_rate} Hz: {e}"))?;
+    let delay = resampler.output_delay();
+    let expected_len =
+        ((mono.len() as f64) * (REQUIRED_RATE as f64) / (in_rate as f64)).round() as usize;
+    let mut out16 = Vec::with_capacity(expected_len + delay + 1024);
+    let mut pos = 0usize;
+    let mut tail_rounds = 0usize;
+    while pos < mono.len() || (out16.len() < expected_len + delay && tail_rounds < 16) {
+        if pos >= mono.len() {
+            tail_rounds += 1;
         }
-        let start = delay.min(out16.len());
-        let stop = (start + expected_len).min(out16.len());
-        out16[start..stop].to_vec()
-    };
+        let need = resampler.input_frames_next();
+        let end = (pos + need).min(mono.len());
+        let mut chunk = Vec::with_capacity(need);
+        if pos < mono.len() {
+            chunk.extend_from_slice(&mono[pos..end]);
+        }
+        chunk.resize(need, 0.0);
+        pos = end;
+        let out = resampler
+            .process(&[chunk], None)
+            .map_err(|e| format!("Resampler failed: {e}"))?;
+        out16.extend_from_slice(&out[0]);
+    }
+    let start = delay.min(out16.len());
+    let stop = (start + expected_len).min(out16.len());
+    Ok(out16[start..stop].to_vec())
+}
 
+pub fn load_wav_to_16k_mono_f32(path: &Path) -> Result<Vec<f32>, String> {
+    let info = read_wav_info(path)?;
+    let mono = decode_wav_to_mono_f32(path, &info)?;
+    resample_to_16k_f32(&mono, info.rate)
+}
+
+#[allow(dead_code)]
+fn resample_to_16k_i16(mono: &[f32], in_rate: u32) -> Result<Vec<i16>, String> {
+    let resampled = resample_to_16k_f32(mono, in_rate)?;
     Ok(resampled.iter().map(|&s| f32_to_i16(s)).collect())
 }
 
-/// Ensures the file is 16 kHz mono 16-bit PCM WAV for cactus.exe, converting into a temp WAV if needed.
-fn prepare_audio_for_whistle(audio: &Path) -> Result<PreparedAudio, String> {
+/// Decodes an audio file directly into 16 kHz mono `f32` PCM in memory (zero temp WAV files).
+/// WAV files are decoded and resampled natively; other formats stream `f32le` via `ffmpeg`.
+fn load_audio_16k_mono_f32(audio: &Path) -> Result<Vec<f32>, String> {
     let is_wav = audio
         .extension()
         .is_some_and(|x| x.eq_ignore_ascii_case("wav"));
 
     if is_wav {
-        let info = read_wav_info(audio)?;
-        if info.tag == WAVE_FORMAT_PCM
-            && info.channels == REQUIRED_CHANNELS
-            && info.rate == REQUIRED_RATE
-            && info.bits == REQUIRED_BITS
-        {
-            return Ok(PreparedAudio {
-                path: audio.to_path_buf(),
-                temp: false,
-            });
-        }
-        let mono = decode_wav_to_mono_f32(audio, &info)?;
-        let samples = resample_to_16k_i16(&mono, info.rate)?;
-        let temp_path = next_temp_wav_path();
-        live::write_wav16(&temp_path, &samples)?;
-        return Ok(PreparedAudio {
-            path: temp_path,
-            temp: true,
-        });
+        return load_wav_to_16k_mono_f32(audio);
     }
 
-    let temp_path = next_temp_wav_path();
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-y", "-v", "error", "-i"])
+    cmd.args(["-v", "error", "-i"])
         .arg(audio)
-        .args(["-ar", "16000", "-ac", "1", "-f", "wav", "-c:a", "pcm_s16le"])
-        .arg(&temp_path)
-        .stdout(Stdio::null())
+        .args(["-ar", "16000", "-ac", "1", "-f", "f32le", "pipe:1"])
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
     {
@@ -443,12 +479,15 @@ fn prepare_audio_for_whistle(audio: &Path) -> Result<PreparedAudio, String> {
         cmd.creation_flags(0x0800_0000);
     }
     match cmd.output() {
-        Ok(out) if out.status.success() => Ok(PreparedAudio {
-            path: temp_path,
-            temp: true,
-        }),
+        Ok(out) if out.status.success() => {
+            let samples: Vec<f32> = out
+                .stdout
+                .chunks_exact(4)
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            Ok(samples)
+        }
         Ok(out) => {
-            let _ = std::fs::remove_file(&temp_path);
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             Err(format!("ffmpeg failed to convert {}: {stderr}", audio.display()))
         }
@@ -465,30 +504,24 @@ fn prepare_audio_for_whistle(audio: &Path) -> Result<PreparedAudio, String> {
     }
 }
 
-pub(crate) enum WhistleError {
+#[derive(Debug)]
+pub enum WhistleError {
     Cancelled,
     Failed(String),
 }
 
-fn read_pipe(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut reader) = pipe {
-            let _ = reader.read_to_end(&mut buf);
-        }
-        buf
-    })
-}
-
-/// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
-/// Shared by the fixture, file, and live commands. Blocking: call from a worker thread.
-pub(crate) fn run_whistle_cancellable(
-    vendor_dir: &Path,
-    audio: &Path,
+/// Transcribes 16 kHz mono `f32` PCM samples via the persistent `--worker` subprocess.
+/// Shared by fixture, file, and live commands. Blocking: call from a worker thread.
+/// `terms` holds the names and terms from Settings. They go to the model as keywords (one per line),
+/// then fix the spelling of the returned text.
+pub(crate) fn transcribe_pcm_cancellable(
+    worker: &WorkerClient,
+    pcm: &[f32],
     language: Option<&str>,
+    terms: &[String],
     threads: Option<u32>,
     allow_commas: bool,
-    active_child: Option<&Mutex<Option<Child>>>,
+    word_timestamps: bool,
     cancel: Option<&AtomicBool>,
 ) -> Result<TranscriptResult, WhistleError> {
     if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
@@ -496,139 +529,34 @@ pub(crate) fn run_whistle_cancellable(
     }
     validate_language(language).map_err(WhistleError::Failed)?;
 
-    let mut cmd = Command::new(vendor_dir.join("cactus.exe"));
-    cmd.arg("--model")
-        .arg(vendor_dir.join("whistle.cact"))
-        .arg("--audio")
-        .arg(audio)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(lang) = language {
-        cmd.arg("--audio-language").arg(lang);
-    }
-    if let Some(n) = threads {
-        cmd.arg("--threads").arg(n.to_string());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: stop a console window from flashing when the runner starts.
-        cmd.creation_flags(0x0800_0000);
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| WhistleError::Failed(format!("failed to start cactus.exe: {e}")))?;
-    let stdout_handle = read_pipe(child.stdout.take());
-    let stderr_handle = read_pipe(child.stderr.take());
-
-    let status = if let Some(slot_mutex) = active_child {
-        {
-            let mut slot = slot_mutex
-                .lock()
-                .map_err(|_| WhistleError::Failed("active child lock poisoned".to_string()))?;
-            if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(WhistleError::Cancelled);
-            }
-            *slot = Some(child);
-        }
-
-        loop {
-            let outcome = {
-                let mut slot = slot_mutex
-                    .lock()
-                    .map_err(|_| WhistleError::Failed("active child lock poisoned".to_string()))?;
-                match slot.as_mut() {
-                    Some(c) => match c.try_wait() {
-                        Ok(Some(st)) => {
-                            *slot = None;
-                            Some(Ok(st))
-                        }
-                        Ok(None) => {
-                            if cancel.is_some_and(|c_flag| c_flag.load(Ordering::SeqCst)) {
-                                let _ = c.kill();
-                                let _ = c.wait();
-                                *slot = None;
-                                Some(Err(WhistleError::Cancelled))
-                            } else {
-                                None
-                            }
-                        }
-                        Err(e) => {
-                            *slot = None;
-                            Some(Err(WhistleError::Failed(format!(
-                                "failed waiting for cactus.exe: {e}"
-                            ))))
-                        }
-                    },
-                    None => Some(Err(WhistleError::Cancelled)),
-                }
-            };
-            match outcome {
-                Some(Ok(st)) => break st,
-                Some(Err(err)) => {
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
-                    return Err(err);
-                }
-                None => thread::sleep(Duration::from_millis(10)),
-            }
-        }
+    let keywords = if terms.is_empty() {
+        None
     } else {
-        child
-            .wait()
-            .map_err(|e| WhistleError::Failed(format!("failed waiting for cactus.exe: {e}")))?
+        Some(terms.join("\n"))
     };
-
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
-
-    if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
-        return Err(WhistleError::Cancelled);
-    }
-
-    let raw = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
-    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
-
-    if !status.success() {
-        return Err(WhistleError::Failed(format!(
-            "cactus.exe exited with {status}\n{stderr}"
-        )));
-    }
-
-    let parsed: RunnerOutput = serde_json::from_str(&raw).map_err(|e| {
-        WhistleError::Failed(format!("could not parse cactus.exe output: {e}\n{raw}"))
-    })?;
+    let (parsed, stderr) = worker.transcribe_cancellable(
+        pcm,
+        language,
+        keywords.as_deref(),
+        threads,
+        word_timestamps,
+        cancel,
+    )?;
 
     Ok(TranscriptResult {
-        text: sanitize_transcript_text(parsed.text.trim(), allow_commas),
+        text: apply_personal_terms(
+            &sanitize_transcript_text(parsed.text.trim(), allow_commas),
+            terms,
+            allow_commas,
+        ),
         runner_text: parsed.text.trim().to_string(),
         language: parsed.language,
         ttft_ms: parsed.ttft_ms,
         decode_tps: parsed.decode_tps,
-        raw,
+        raw: parsed.raw_json,
         stderr,
+        words: parsed.words,
     })
-}
-
-/// Runs cactus.exe with whistle.cact on one audio file and parses its JSON stdout.
-/// Shared by the fixture and file commands. Blocking: call from spawn_blocking.
-fn run_whistle(
-    vendor_dir: &Path,
-    audio: &Path,
-    language: Option<&str>,
-    threads: Option<u32>,
-    allow_commas: bool,
-) -> Result<TranscriptResult, String> {
-    match run_whistle_cancellable(vendor_dir, audio, language, threads, allow_commas, None, None) {
-        Ok(res) => Ok(res),
-        Err(WhistleError::Cancelled) => Err("cactus.exe run was cancelled.".to_string()),
-        Err(WhistleError::Failed(msg)) => Err(msg),
-    }
 }
 
 struct FileJobGuard<'a>(&'a live::LiveState);
@@ -639,24 +567,48 @@ impl Drop for FileJobGuard<'_> {
     }
 }
 
-/// Runs the Cactus native runner on the fixture clip.
-/// ponytail: no timeout yet. Add one if the runner can hang on bad input.
+/// Immediately cancels an active file or fixture transcription via the persistent worker.
+#[tauri::command]
+fn cancel_file_transcription(app: AppHandle) {
+    let state = app.state::<live::LiveState>();
+    state.file_cancel.store(true, Ordering::SeqCst);
+    if state.file_busy.load(Ordering::SeqCst) {
+        app.state::<Arc<WorkerClient>>().cancel_active();
+    }
+}
+
+/// Runs the persistent Whistle worker on the fixture clip.
 #[tauri::command]
 async fn transcribe_fixture(app: AppHandle) -> Result<TranscriptResult, String> {
     let allow_commas = live::commas_enabled(&app);
-    let vendor_dir = resolve_vendor_dir(&app);
     let fixture_wav = resolve_fixture_wav(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<live::LiveState>();
         state.try_begin_file_job()?;
         let _guard = FileJobGuard(&state);
-        run_whistle(&vendor_dir, &fixture_wav, None, None, allow_commas)
+        let pcm = load_audio_16k_mono_f32(&fixture_wav)?;
+        let terms = state.terms();
+        let worker = app.state::<Arc<WorkerClient>>();
+        match transcribe_pcm_cancellable(
+            &worker,
+            &pcm,
+            None,
+            &terms,
+            None,
+            allow_commas,
+            false,
+            Some(&state.file_cancel),
+        ) {
+            Ok(res) => Ok(res),
+            Err(WhistleError::Cancelled) => Err("Transcription was cancelled.".to_string()),
+            Err(WhistleError::Failed(msg)) => Err(msg),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Prepares a user-picked audio file (converting to 16 kHz mono 16-bit WAV if needed), then transcribes it with Whistle.
+/// Decodes a user-picked audio file to 16 kHz mono f32 PCM in memory, then transcribes it with the persistent worker.
 #[tauri::command]
 async fn transcribe_audio_file(
     app: AppHandle,
@@ -664,18 +616,39 @@ async fn transcribe_audio_file(
     language: Option<String>,
 ) -> Result<TranscriptResult, String> {
     let allow_commas = live::commas_enabled(&app);
-    let vendor_dir = resolve_vendor_dir(&app);
     tauri::async_runtime::spawn_blocking(move || {
         validate_language(language.as_deref())?;
         let state = app.state::<live::LiveState>();
         state.try_begin_file_job()?;
         let _guard = FileJobGuard(&state);
         let audio = PathBuf::from(&path);
-        let prepared = prepare_audio_for_whistle(&audio)?;
-        run_whistle(&vendor_dir, &prepared.path, language.as_deref(), None, allow_commas)
+        let pcm = load_audio_16k_mono_f32(&audio)?;
+        if state.file_cancel.load(Ordering::SeqCst) {
+            return Err("Transcription was cancelled.".to_string());
+        }
+        let terms = state.terms();
+        let worker = app.state::<Arc<WorkerClient>>();
+        match transcribe_pcm_cancellable(
+            &worker,
+            &pcm,
+            language.as_deref(),
+            &terms,
+            None,
+            allow_commas,
+            true, // Word probabilities so the Debug audio view can show confidence.
+            Some(&state.file_cancel),
+        ) {
+            Ok(res) => Ok(res),
+            Err(WhistleError::Cancelled) => Err("Transcription was cancelled.".to_string()),
+            Err(WhistleError::Failed(msg)) => Err(msg),
+        }
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+pub fn run_worker() -> i32 {
+    worker_server::run_worker_stdio()
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -686,6 +659,23 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(live::LiveState::new())
         .setup(|app| {
+            // Initialize and pre-warm the persistent --worker subprocess asynchronously on startup.
+            let vendor_dir = resolve_vendor_dir(app.handle());
+            let worker_exe = std::env::current_exe().unwrap_or_default();
+            let worker = Arc::new(WorkerClient::new(
+                worker_exe,
+                vendor_dir.join("libcactus.dll"),
+                vendor_dir.join("whistle.cact"),
+                live::LIVE_THREADS,
+            ));
+            let prewarm_worker = worker.clone();
+            thread::spawn(move || {
+                if let Err(e) = prewarm_worker.prewarm() {
+                    eprintln!("[whistle-worker] startup prewarm skipped/failed: {e}");
+                }
+            });
+            app.manage(worker);
+
             // Registration fails if another app already owns HOTKEY. Keep the app running and show a notice.
             let hotkey_error = app
                 .global_shortcut()
@@ -697,15 +687,27 @@ pub fn run() {
                 })
                 .err()
                 .map(|e| {
-                    format!("Alt+Space is not available: {e}. Another app may be using it. Use the Start button instead.")
+                    format!("{HOTKEY} is not available: {e}. Another app may be using it. Use the Start button instead.")
                 });
+            let hotkey_ok = hotkey_error.is_none();
             app.manage(HotkeyStatus(hotkey_error));
+
+            // Without a tray icon there is no way back into the app, so show the window instead.
+            if let Err(e) = setup_tray(app.handle()) {
+                eprintln!("[whistle] tray icon failed: {e}");
+                show_main_window(app.handle());
+            } else if !hotkey_ok {
+                // Show the window when the hotkey failed, so its notice can be read.
+                show_main_window(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             transcribe_fixture,
             transcribe_audio_file,
+            cancel_file_transcription,
             hotkey_error,
+            hide_main_window,
             live::live_start,
             live::live_stop,
             live::live_cancel,
@@ -720,15 +722,18 @@ pub fn run() {
             live::live_commas_config,
             live::live_set_commas,
             live::live_language_config,
-            live::live_set_language
+            live::live_set_language,
+            live::live_terms_config,
+            live::live_set_terms
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
     app.run(|app, event| {
-        // Release the shortcut on exit so no registration outlives the app.
+        // Release the shortcut and shut down the persistent worker cleanly on exit.
         if let tauri::RunEvent::Exit = event {
             let _ = app.global_shortcut().unregister_all();
+            app.state::<Arc<WorkerClient>>().shutdown();
         }
     });
 }
@@ -744,7 +749,7 @@ mod tests {
         let res_fixture = base.join("fixtures");
         std::fs::create_dir_all(&res_vendor).unwrap();
         std::fs::create_dir_all(&res_fixture).unwrap();
-        std::fs::write(res_vendor.join("cactus.exe"), b"").unwrap();
+        std::fs::write(res_vendor.join("libcactus.dll"), b"").unwrap();
         std::fs::write(res_vendor.join("whistle.cact"), b"").unwrap();
         std::fs::write(res_fixture.join("test_16k_mono.wav"), b"").unwrap();
 
@@ -791,5 +796,42 @@ mod tests {
         assert!((decoded[decoded.len() - 1] - 0.5).abs() < 1e-4);
 
         let _ = std::fs::remove_file(&wav_path);
+    }
+
+    #[test]
+    fn load_audio_16k_mono_f32_resamples_stereo_48k_float_wav_in_memory() {
+        let wav_path = std::env::temp_dir().join(format!(
+            "whistle_48k_stereo_float_test_{}.wav",
+            std::process::id()
+        ));
+        let in_rate: u32 = 48_000;
+        let channels: u16 = 2;
+        let frames: usize = 4_800; // 0.1 s -> expects ~1600 samples at 16 kHz
+        let data_len = (frames * usize::from(channels) * 4) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_len as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&WAVE_FORMAT_IEEE_FLOAT.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&in_rate.to_le_bytes());
+        bytes.extend_from_slice(&(in_rate * u32::from(channels) * 4).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 4).to_le_bytes());
+        bytes.extend_from_slice(&32u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_len.to_le_bytes());
+        for i in 0..frames {
+            let s = (i as f32 * 0.05).sin() * 0.5;
+            bytes.extend_from_slice(&s.to_le_bytes());
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        std::fs::write(&wav_path, bytes).unwrap();
+
+        let pcm = load_audio_16k_mono_f32(&wav_path).expect("in-memory decode + resample");
+        let _ = std::fs::remove_file(&wav_path);
+
+        assert_eq!(pcm.len(), 1_600);
+        assert!(pcm.iter().all(|s| s.is_finite()));
     }
 }

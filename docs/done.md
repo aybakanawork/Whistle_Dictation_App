@@ -1,5 +1,16 @@
 # Done
 
+## 2026-12-13 Personal dictionary, and the Wispr Flow gap note
+
+- Wrote `docs/whisprflow-gap.md`: what Wispr Flow does, what this app does, the seven gaps, and the order to close them.
+- Added a Settings list, **Names and terms**, one entry per line. The list caps at 200 entries of 60 characters, and duplicates are dropped.
+- `LiveState` keeps the list. Live decodes read it on every tick, so a change applies to the next decode. File and fixture decodes use the same list.
+- `transcribe_pcm_cancellable` now takes the list, sends it to the worker as newline-separated `keywords`, and runs `apply_personal_terms` on the text after `sanitize_transcript_text`.
+- `apply_personal_terms` matches whole words, ignores case, replaces with the spelling the user typed, and tries longer terms first. A term needs two or more letters or digits to match.
+- New commands: `live_terms_config`, `live_set_terms`. The front end stores the raw text in `localStorage` and sends it 400 ms after the last edit.
+- Verified: `npm run build`, `cargo build`, and `cargo test --lib`.
+- Not verified: the new field in the running app, and keyword spelling with the real model.
+
 ## 2026-11-30 Slice 1 prep: Tauri scaffold and GNU linker
 
 - Scaffolded Tauri 2 React-TS app (create-tauri-app 4.7.5) into repo root; renamed to `whistle-dictation-app`.
